@@ -303,7 +303,11 @@ class FeishuTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FEISHU_ENCRYPT_KEY": ENCRYPT_KEY}):
             config = dataclasses.replace(FeishuConfig(), api_base="https://feishu.test")
             channel = FeishuChannel(config, http=self.http)
-        channel.dispatcher = lambda inbound: "ok"
+
+        def reply_ok(inbound: InboundMessage) -> str:
+            return "ok"
+
+        channel.dispatcher = reply_ok
 
         inner = json.dumps(
             {"type": "url_verification", "challenge": "enc-1", "token": TOKEN},

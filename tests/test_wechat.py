@@ -223,7 +223,11 @@ class WeChatTest(unittest.TestCase):
 
     def test_reply_is_utf8_truncated(self) -> None:
         channel = self.make_channel()
-        channel.dispatcher = lambda inbound: "长" * 1000
+
+        def long_reply(inbound: InboundMessage) -> str:
+            return "长" * 1000
+
+        channel.dispatcher = long_reply
         response = self.post(channel, text_message_xml())
         fields = parse_wechat_xml(response.body)
         self.assertLessEqual(len(fields["Content"].encode("utf-8")), 2000)
