@@ -42,6 +42,11 @@ PYTHONPATH=src python3 -m unittest tests.test_evolution -v
 5. In the PR description state: what changed, how it was verified, and what was **not** verified
    (e.g. live Feishu/WeChat callbacks require credentials).
 
+## Code of conduct
+
+By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). Report unacceptable
+behavior to the maintainer as described there.
+
 ## Reporting security issues
 
 Do not open a public issue for vulnerabilities; see [SECURITY.md](SECURITY.md).

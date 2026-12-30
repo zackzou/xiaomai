@@ -8,6 +8,9 @@
 
 [中文 README](README.md) · [Architecture](docs/architecture.md) · [Design](docs/design.md) · [Evolution](docs/evolution.md) · [Code style](docs/code-style.md) · [Deployment](docs/deployment.md)
 
+[![CI](https://github.com/zackzou/xiaomai/actions/workflows/ci.yml/badge.svg)](https://github.com/zackzou/xiaomai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 ## Why
 
 Generic agents drift into general-purpose assistants: ask them a few off-topic questions and their
@@ -20,8 +23,8 @@ memory and skills start accumulating noise. `xiaomai` makes the domain the genom
 - **Bounded self-evolution.** Only memory and skills evolve. Both the in-conversation `remember` tool
   and the offline/auto evolution engine pass the same deterministic validator (domain relevance,
   size/capacity limits, credential and self-modification scans, dedupe). Accepted and rejected items
-  are appended to a hash-chained ledger; a snapshot is taken before every real evolution run and can
-  be rolled back.
+  are appended to a hash-chained ledger; a snapshot is taken before every write (evolution run or
+  `remember`) and can be rolled back.
 - **Feishu + WeChat Official Account.** Feishu event subscription (token/signature verification,
   URL challenge, encrypted events, event dedupe, async reply) and WeChat Official Account callback
   (signature + timestamp window, MsgId dedupe, passive XML reply, customer-service fallback on timeout).
@@ -89,6 +92,13 @@ an HTTPS reverse proxy or tunnel. Setup details are in [docs/deployment.md](docs
 Architecture, detailed design, evolution rules, code style, deployment guide and three ADRs live in
 [docs/](docs/). Most documents are written in Chinese; code identifiers, docstrings and commits are
 in English.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md),
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md) first; report vulnerabilities
+through GitHub private vulnerability reporting, never as a public issue. Citation metadata lives in
+[CITATION.cff](CITATION.cff).
 
 ## License
 

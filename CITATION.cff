@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use xiaomai in your research or project, please cite it as below."
+title: "xiaomai: a domain-locked, self-evolving agent framework"
+type: software
+authors:
+  - family-names: "zackzou"
+    alias: "zackzou"
+version: "0.1.0"
+date-released: 2026-12-31
+license: MIT
+repository-code: "https://github.com/zackzou/xiaomai"
+url: "https://github.com/zackzou/xiaomai"
+abstract: >-
+  A minimal Python agent framework for one immutable domain per instance.
+  Memory and skills evolve under deterministic validation, with snapshots and
+  a hash-chained ledger; channels cover Feishu and WeChat Official Account.
+keywords:
+  - agent
+  - self-evolving
+  - domain-specific
+  - feishu
+  - wechat
+  - python

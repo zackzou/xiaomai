@@ -7,6 +7,7 @@
 [English](README.en.md) · [架构设计](docs/architecture.md) · [详细设计](docs/design.md) · [自我进化](docs/evolution.md) · [代码规范](docs/code-style.md) · [部署接入](docs/deployment.md)
 
 [![CI](https://github.com/zackzou/xiaomai/actions/workflows/ci.yml/badge.svg)](https://github.com/zackzou/xiaomai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ## 它是什么
 
@@ -140,6 +141,10 @@ examples/domains/   # 领域宪章示例（集成电路材料）
 | [docs/code-style.md](docs/code-style.md) | Python 代码规范、类型、边界、错误处理、安全、测试、提交与评审 |
 | [docs/deployment.md](docs/deployment.md) | 安装、初始化、配置、飞书/公众号接入、公网暴露、备份迁移 |
 | [docs/adr/](docs/adr/) | 三份架构决策记录：领域锁、零依赖、有界进化 |
+
+## 参与贡献
+
+欢迎 Issue 与 PR。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) 与 [SECURITY.md](SECURITY.md)；安全漏洞请使用 GitHub 私密漏洞报告，不要开公开 Issue。引用本项目时见 [CITATION.cff](CITATION.cff)。
 
 ## License
 
