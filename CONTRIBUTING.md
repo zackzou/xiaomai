@@ -33,6 +33,10 @@ PYTHONPATH=src python3 -m unittest tests.test_evolution -v
 
 ## Pull requests
 
+`main` is protected: work on a branch in this repository (forks are for outside contributors),
+keep CI green on Python 3.11/3.12/3.13, and get one approving review before merging. Force pushes
+and branch deletion are disabled.
+
 1. One logical change per PR; keep unrelated refactors out.
 2. New behavior or bug fix comes with a test (for validator rules: one accepting and one rejecting case).
 3. If you touch storage formats, CLI output or config keys, update `docs/design.md` and the example
