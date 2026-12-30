@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Tooling caches
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local instances and secrets
+.xiaomai/
+*.instance_key
+.env
+.env.*
+*.local.toml
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
