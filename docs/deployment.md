@@ -1,0 +1,96 @@
+# 部署与渠道接入
+
+## 1. 安装
+
+```bash
+git clone https://github.com/zackzou/xiaomai.git
+cd xiaomai
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[crypto]"        # crypto 可选：只有飞书事件开启加密时才需要
+```
+
+要求 Python ≥ 3.11；核心无第三方运行依赖。
+
+## 2. 初始化实例
+
+领域宪章一旦初始化就不可更改，**先改宪章，再 init**：
+
+```bash
+cp examples/domains/ic-materials/domain.toml /tmp/my-domain.toml
+# 按需编辑 /tmp/my-domain.toml：名称、使命、scope、principles、vocabulary、[evolution]
+xiaomai --home ~/.xiaomai init --domain /tmp/my-domain.toml
+xiaomai --home ~/.xiaomai verify
+```
+
+想换领域时不要改旧实例，用新目录重新初始化即可。默认实例路径也可用环境变量 `XIAOMAI_HOME` 指定。
+
+## 3. 配置
+
+编辑 `~/.xiaomai/config.toml`，密钥只放环境变量：
+
+```bash
+export XIAOMAI_LLM_API_KEY=...        # 模型密钥
+export FEISHU_APP_ID=...              # 启用飞书时需要
+export FEISHU_APP_SECRET=...
+export FEISHU_VERIFICATION_TOKEN=...
+export FEISHU_ENCRYPT_KEY=...         # 可选：飞书后台开启事件加密时
+export WECHAT_TOKEN=...               # 启用公众号时需要
+export WECHAT_APP_ID=...
+export WECHAT_APP_SECRET=...
+```
+
+模型走 OpenAI 兼容接口，改 `[llm]` 的 `base_url` 与 `model` 即可（DeepSeek、通义、vLLM、Ollama 等）。
+
+先做一次自检与对话：
+
+```bash
+xiaomai --home ~/.xiaomai status
+xiaomai --home ~/.xiaomai chat "你好，介绍一下你的领域边界"
+xiaomai --home ~/.xiaomai evolve --dry-run
+```
+
+## 4. 飞书接入（事件订阅 · Webhook 模式）
+
+1. 在[飞书开放平台](https://open.feishu.cn/app)创建企业自建应用，开启「机器人」能力。
+2. 「权限管理」添加：`im:message`（接收单聊消息）、`im:message:send_as_bot`（以应用身份发消息）、`im:message:group_at_msg`（如需群聊 @ 机器人）。
+3. 「事件与回调」→ 事件配置 → 请求地址填 `https://<你的公网域名>/webhooks/feishu`，订阅事件 `im.message.receive_v1`。
+   - 订阅校验要求服务已启动且 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_VERIFICATION_TOKEN` 已设置。
+   - 建议同时开启「事件加密」并设置 `FEISHU_ENCRYPT_KEY`（需要安装 `xiaomai[crypto]`）；不开启时仅靠 verification token 校验来源，安全性较弱。
+4. 在 `config.toml` 把 `[channels.feishu] enabled = true`，重启 `xiaomai serve`，再在飞书后台完成「保存并验证」后发布版本。
+
+服务端行为：收到事件先校验再立即返回 200，实际回复由后台线程通过飞书 API 发出，因此不要求 3 秒内产出答案。仅处理文字消息与用户发送的消息（忽略机器人自己和其他应用的消息）。
+
+## 5. 微信公众号接入
+
+1. 注册并设置[微信公众号](https://mp.weixin.qq.com/)（订阅号或服务号均可，客服消息兜底需要认证服务号；未认证时只适合 5 秒内能答完的场景）。
+2. 「设置与开发」→ 基本配置：记录 AppID、AppSecret，设置服务器 URL `https://<你的公网域名>/webhooks/wechat`、Token（与 `WECHAT_TOKEN` 一致）、消息加解密方式选**明文模式**或**兼容模式**（v0.1 不支持安全模式/AES 消息体）。
+3. 把服务器 IP 加入 IP 白名单（调用 `access_token` 与客服消息接口需要）。
+4. 设置 `WECHAT_APP_ID` / `WECHAT_APP_SECRET` / `WECHAT_TOKEN`，`config.toml` 中 `[channels.wechat] enabled = true`，重启服务后回公众号后台点「提交」完成验证。
+
+行为：微信要求 5 秒内响应，服务最多等 `reply_timeout_s`（默认 4 秒）——按时完成走被动回复 XML；超时先回 `success`，答复生成后通过客服消息接口补发。回复正文按 UTF-8 截断到 2000 字节。个人微信的非官方协议不在支持范围内。
+
+## 6. 启动服务与公网暴露
+
+```bash
+xiaomai --home ~/.xiaomai serve      # 默认 127.0.0.1:8765
+curl -s http://127.0.0.1:8765/health
+```
+
+服务默认只监听回环地址，**不要**直接监听 `0.0.0.0` 暴露到公网。用反向代理或隧道提供 HTTPS 后把公网地址填到飞书/微信后台：
+
+- Caddy（自动证书）示例：
+
+  ```
+  agent.example.com {
+      reverse_proxy 127.0.0.1:8765
+  }
+  ```
+
+- 无域名/临时调试：`cloudflared tunnel --url http://127.0.0.1:8765`（或其它隧道工具），把分配到的 HTTPS 地址拼上 `/webhooks/feishu`、`/webhooks/wechat`。临时地址会变，每次变化都要回平台后台更新。
+- 反向代理需保留原始请求体与请求头（飞书验签依赖原始 body 字符串）。
+
+常驻运行可交给 systemd / launchd / supervisor；定时进化可用 cron 每小时执行一次 `xiaomai --home ~/.xiaomai evolve`，或直接开启 `config.toml` 的 `[evolution] auto = true`。
+
+## 7. 备份与迁移
+
+需要一起备份的是整个实例目录；恢复后 `xiaomai verify` 应通过。`.instance_key` 与 `lock.json` 必须与 `domain.toml` 成对保存，缺任何一个都无法通过校验。迁移机器时把实例目录拷走并设置好环境变量即可。
