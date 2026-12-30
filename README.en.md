@@ -52,7 +52,7 @@ No install needed to test or smoke:
 
 ```bash
 make test     # stdlib unittest, temporary instances, no network
-make smoke    # local mock LLM over real HTTP: init → chat(tool call) → evolve → serve /health → rollback → tamper check
+make smoke    # offline smoke: init → verify → tamper check → chat (scripted LLM) → evolve (dry-run + apply) → /health over real HTTP → rollback
 ```
 
 ## CLI and layout
