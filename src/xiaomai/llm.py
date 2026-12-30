@@ -51,7 +51,9 @@ class OpenAICompatLLM:
 
     def __init__(self, config: LLMConfig, http: HttpClient | None = None) -> None:
         if config.provider != "openai-compatible":
-            raise ConfigError(f"不支持的 llm.provider：{config.provider}（目前仅支持 openai-compatible）")
+            raise ConfigError(
+                f"不支持的 llm.provider：{config.provider}（目前仅支持 openai-compatible）"
+            )
         self.config = config
         self.http = http or HttpClient()
 

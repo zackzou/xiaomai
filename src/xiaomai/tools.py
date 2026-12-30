@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from .errors import ValidationError, XiaomaiError
 from .ledger import Ledger
@@ -22,6 +23,14 @@ from .validator import Validator
 logger = logging.getLogger("xiaomai.tools")
 
 ToolHandler = Callable[[dict[str, Any]], str]
+
+
+class Snapshotter(Protocol):
+    """Full-state snapshots taken before any memory or skill write."""
+
+    def create_snapshot(self) -> str: ...
+
+    def discard_snapshot(self, snapshot_id: str) -> None: ...
 
 
 def _error(message: str) -> str:
@@ -90,8 +99,11 @@ def build_default_tools(
     validator: Validator,
     ledger: Ledger,
     session_id: str | None = None,
+    snapshotter: Snapshotter | None = None,
+    state_lock: Any = None,
 ) -> ToolRegistry:
     """Create a registry with ``recall``, ``skill_view`` and ``remember``."""
+    lock = state_lock if state_lock is not None else threading.RLock()
 
     def recall(args: dict[str, Any]) -> str:
         query = args.get("query")
@@ -139,55 +151,62 @@ def build_default_tools(
         except (TypeError, ValueError):
             confidence = -1.0
         tags = list(raw_tags) if isinstance(raw_tags, list) else []
-        result = validator.validate_memory(
-            str(kind),
-            text if isinstance(text, str) else "",
-            tags,
-            confidence,
-            existing_texts=memory.texts(),
-        )
-        if not result.ok:
+        with lock:
+            result = validator.validate_memory(
+                str(kind),
+                text if isinstance(text, str) else "",
+                tags,
+                confidence,
+                existing_texts=memory.texts(),
+            )
+            if not result.ok:
+                ledger.append(
+                    {
+                        "type": "memory.agent_add",
+                        "status": "rejected",
+                        "payload": {
+                            "kind": str(kind),
+                            "tags": [str(tag) for tag in tags][:8],
+                        },
+                        "reasons": list(result.reasons),
+                        "score": result.score,
+                        "session_id": session_id,
+                    }
+                )
+                return _error("；".join(result.reasons))
+            snapshot_id: str | None = None
+            if snapshotter is not None:
+                snapshot_id = snapshotter.create_snapshot()
+            try:
+                entry = memory.add(
+                    kind=str(kind).strip(),
+                    text=text.strip() if isinstance(text, str) else "",
+                    tags=list(result.tags),
+                    confidence=confidence,
+                    source="agent",
+                )
+            except ValidationError as exc:
+                if snapshotter is not None and snapshot_id is not None:
+                    snapshotter.discard_snapshot(snapshot_id)
+                return _error(str(exc))
             ledger.append(
                 {
                     "type": "memory.agent_add",
-                    "status": "rejected",
+                    "status": "accepted",
                     "payload": {
-                        "kind": str(kind),
-                        "tags": [str(tag) for tag in tags][:8],
+                        "id": entry.id,
+                        "kind": entry.kind,
+                        "text": entry.text,
+                        "tags": entry.tags,
+                        "confidence": entry.confidence,
+                        "snapshot": snapshot_id,
                     },
-                    "reasons": list(result.reasons),
+                    "reasons": [],
                     "score": result.score,
                     "session_id": session_id,
                 }
             )
-            return _error("；".join(result.reasons))
-        try:
-            entry = memory.add(
-                kind=str(kind).strip(),
-                text=text.strip() if isinstance(text, str) else "",
-                tags=list(result.tags),
-                confidence=confidence,
-                source="agent",
-            )
-        except ValidationError as exc:
-            return _error(str(exc))
-        ledger.append(
-            {
-                "type": "memory.agent_add",
-                "status": "accepted",
-                "payload": {
-                    "id": entry.id,
-                    "kind": entry.kind,
-                    "text": entry.text,
-                    "tags": entry.tags,
-                    "confidence": entry.confidence,
-                },
-                "reasons": [],
-                "score": result.score,
-                "session_id": session_id,
-            }
-        )
-        return json.dumps({"stored": entry.id}, ensure_ascii=False)
+        return json.dumps({"stored": entry.id, "snapshot": snapshot_id}, ensure_ascii=False)
 
     registry = ToolRegistry()
     registry.register(

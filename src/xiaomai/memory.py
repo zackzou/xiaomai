@@ -97,11 +97,18 @@ def _check_shape(kind: str, text: str, tags: Iterable[object], confidence: float
 class MemoryStore:
     """File-backed memory with budget enforcement, recall and markdown rendering."""
 
-    def __init__(self, paths: InstancePaths, budget_chars: int, slug: str) -> None:
+    def __init__(
+        self,
+        paths: InstancePaths,
+        budget_chars: int,
+        slug: str,
+        *,
+        lock: Any = None,
+    ) -> None:
         self._paths = paths
         self._budget = budget_chars
         self._slug = slug
-        self._lock = threading.RLock()
+        self._lock = lock if lock is not None else threading.RLock()
         self._entries: list[MemoryEntry] | None = None
 
     # -- persistence ---------------------------------------------------------

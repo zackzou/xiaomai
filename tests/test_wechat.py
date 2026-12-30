@@ -11,7 +11,7 @@ from unittest import mock
 
 from tests.helpers import FakeHttp, json_response
 from xiaomai.channels.base import InboundMessage
-from xiaomai.channels.wechat import WeChatChannel, passive_text_xml, parse_wechat_xml
+from xiaomai.channels.wechat import WeChatChannel, parse_wechat_xml, passive_text_xml
 from xiaomai.config import WeChatConfig
 from xiaomai.errors import ChannelError, ConfigError
 
@@ -39,7 +39,7 @@ def text_message_xml(
         f"<Content><![CDATA[{content}]]></Content>"
         f"<MsgId>{msg_id}</MsgId>"
         "</xml>"
-    ).encode("utf-8")
+    ).encode()
 
 
 class WeChatTest(unittest.TestCase):
@@ -81,7 +81,8 @@ class WeChatTest(unittest.TestCase):
         return WeChatChannel(config, http=self.http)
 
     @staticmethod
-    def query(timestamp: str = "1700000000", nonce: str = "n1", **extra: str) -> dict[str, str]:
+    def query(timestamp: str | None = None, nonce: str = "n1", **extra: str) -> dict[str, str]:
+        timestamp = str(int(time.time())) if timestamp is None else timestamp
         params = {
             "signature": sign(TOKEN, timestamp, nonce),
             "timestamp": timestamp,
@@ -117,6 +118,10 @@ class WeChatTest(unittest.TestCase):
         bad["signature"] = "0" * 40
         response = channel.handle_http("POST", {}, text_message_xml(), query=bad)
         self.assertEqual(response.status, 403)
+        stale = self.query(timestamp=str(int(time.time()) - 301))
+        self.assertEqual(
+            channel.handle_http("POST", {}, text_message_xml(), query=stale).status, 403
+        )
         self.assertEqual(
             channel.handle_http(
                 "POST", {}, text_message_xml(), query=self.query(encrypt_type="aes")
@@ -126,6 +131,26 @@ class WeChatTest(unittest.TestCase):
         self.assertEqual(
             channel.handle_http("DELETE", {}, b"", query=self.query()).status, 405
         )
+
+    def test_duplicate_msg_id_is_ignored(self) -> None:
+        channel = self.make_channel()
+        calls: list[str] = []
+
+        def dispatcher(inbound: InboundMessage) -> str:
+            calls.append(inbound.message_id)
+            return "只回复一次"
+
+        channel.dispatcher = dispatcher
+        first = self.post(channel, text_message_xml("第一条"))
+        second = self.post(channel, text_message_xml("第一条（重试）"))
+        other = self.post(channel, text_message_xml("另一条", msg_id="123456790"))
+        channel.close()
+        self.assertEqual(first.status, 200)
+        self.assertIn("只回复一次".encode(), first.body)
+        self.assertEqual(second.status, 200)
+        self.assertEqual(second.body, b"success")
+        self.assertIn("只回复一次".encode(), other.body)
+        self.assertEqual(calls, ["123456789", "123456790"])
 
     def test_text_message_sync_passive_reply(self) -> None:
         channel = self.make_channel()

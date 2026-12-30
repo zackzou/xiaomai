@@ -5,9 +5,10 @@ Protocol summary:
 - ``url_verification``: echo ``challenge`` after checking the verification token.
 - Event v2: check ``header.token``; when ``encrypt_key`` is configured also verify
   ``X-Lark-Signature = sha256(timestamp + nonce + encrypt_key + raw_body)`` and
-  decrypt ``{"encrypt": ...}`` payloads (AES-256-CBC, optional ``cryptography``).
-- Inbound events are acknowledged immediately; dispatch + reply happen on a worker
-  thread pool via the Feishu IM reply API.
+  that the request timestamp is within ±300 s, then decrypt ``{"encrypt": ...}``
+  payloads (AES-256-CBC, optional ``cryptography``).
+- Inbound events are deduplicated by ``event_id`` (bounded in-memory LRU), acknowledged
+  immediately, and dispatched on a worker thread pool via the Feishu IM reply API.
 """
 
 from __future__ import annotations
@@ -30,13 +31,20 @@ from ..config import FeishuConfig, optional_env, required_env
 from ..errors import ChannelError, HttpRequestError
 from ..http import HttpClient
 from ..util import truncate_chars
-from .base import InboundMessage, WebhookChannel, WebhookResponse, lower_headers
+from .base import (
+    InboundMessage,
+    WebhookChannel,
+    WebhookResponse,
+    lower_headers,
+    timestamp_within_window,
+)
 
 logger = logging.getLogger("xiaomai.channels.feishu")
 
 _MENTION_RE = re.compile(r"@_user_\d+\s*")
 _MAX_TEXT_CHARS = 8000
 _SEEN_LIMIT = 2048
+_SIGNATURE_MAX_AGE_S = 300
 
 
 def _decrypt_feishu(encrypt_key: str, encrypted: str) -> bytes:
@@ -144,6 +152,8 @@ class FeishuChannel(WebhookChannel):
         nonce = headers.get("x-lark-request-nonce", "")
         signature = headers.get("x-lark-signature", "")
         if not timestamp or not nonce or not signature:
+            return False
+        if not timestamp_within_window(timestamp, _SIGNATURE_MAX_AGE_S):
             return False
         content = timestamp + nonce + self.encrypt_key + raw_body
         expected = hashlib.sha256(content.encode("utf-8")).hexdigest()

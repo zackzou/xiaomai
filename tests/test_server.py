@@ -120,7 +120,11 @@ class ServerTest(unittest.TestCase):
         # The channel dispatcher is wired to the runtime's agent loop.
         self.assertIsNotNone(self.echo.dispatcher)
         inbound = InboundMessage(
-            channel="echo", message_id="m1", chat_id="chat1", user_id="u1", text="ALD 前驱体怎么选？"
+            channel="echo",
+            message_id="m1",
+            chat_id="chat1",
+            user_id="u1",
+            text="ALD 前驱体怎么选？",
         )
         reply = self.echo.dispatcher(inbound)  # type: ignore[misc]
         self.assertEqual(reply, "ALD 前驱体看蒸气压。")

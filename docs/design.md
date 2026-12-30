@@ -207,7 +207,7 @@ class SkillStore:
     export_state() -> list[dict]; import_state(skills) -> None
 ```
 
-两个 Store 都是线程安全的（可重入锁），写操作原子落盘。
+两个 Store 都是线程安全的（可重入锁），写操作原子落盘。运行时 `Runtime` 给 `MemoryStore`、`SkillStore`、`SessionStore` 与 `EvolutionEngine` 注入同一把实例级 `RLock`，保证跨对象的快照→应用与 `remember` 不会交错。
 
 ### 3.4 `validator.py`
 
@@ -260,8 +260,8 @@ class Agent:
 ```
 
 - `Agent.reply`：历史取最近 `history_messages` 条 → 调 LLM → 若返回 `tool_calls` 则逐个执行（同名工具多次调用按顺序），把 assistant(tool_calls) 与 tool 结果追加进本次消息列表后继续；超过 `max_tool_rounds` 轮仍有工具调用则再请求一次并**不带工具**，强制收敛为文本。最终文本追加写入会话（先 user 后 assistant）。
-- 工具结果一律为字符串：`recall` 返回 `{"matches":[{id,kind,text,tags,confidence}]}`；`skill_view` 返回正文（成功）或 `{"error":"…"}`；`remember` 返回 `{"stored":"M-…"}` 或 `{"stored":null,"error":"…"}`；未知工具/参数非 JSON 对象返回 `{"error":"…"}`。
-- `remember` 成功时由处理器追加账本 `memory.agent_add`（`source="agent"`）。
+- 工具结果一律为字符串：`recall` 返回 `{"matches":[{id,kind,text,tags,confidence}]}`；`skill_view` 返回正文（成功）或 `{"error":"…"}`；`remember` 返回 `{"stored":"M-…","snapshot":"…"}` 或 `{"error":"…"}`；未知工具/参数非 JSON 对象返回 `{"error":"…"}`。
+- `remember` 成功前先调用 `EvolutionEngine.create_snapshot()`，处理器追加账本 `memory.agent_add`（`source="agent"`，`payload.snapshot` 记快照 ID）。
 - `OpenAICompatLLM.chat`：POST `{base_url}/chat/completions`，body 含 `model`、`messages`、`temperature`、`max_tokens`，有工具时含 `tools`；非 2xx 或响应结构不符抛 `LLMError`（错误信息不含请求头/密钥）。密钥在调用时从 `api_key_env` 读取，缺失抛 `ConfigError`。
 
 ### 3.7 `channels/base.py`
@@ -285,7 +285,7 @@ class WebhookChannel(ABC):
 #### 飞书（`channels/feishu.py`）
 
 - 端点：`POST /webhooks/feishu`。构造时要求 `app_id`、`app_secret`、`verification_token` 三个环境变量非空，否则 `ConfigError`。
-- 验签：配置了 `encrypt_key` 时校验 `X-Lark-Signature = sha256(timestamp + nonce + encrypt_key + body_str)`；否则仅校验 token。`url_verification` 的 `token` 必须等于 `verification_token`，通过返回 `{"challenge": ...}`，否则 401。
+- 验签：配置了 `encrypt_key` 时校验 `X-Lark-Signature = sha256(timestamp + nonce + encrypt_key + body_str)`，并要求 `X-Lark-Request-Timestamp` 在 ±300 秒内；否则仅校验 token。`url_verification` 的 `token` 必须等于 `verification_token`，通过返回 `{"challenge": ...}`，否则 401。
 - 加密事件：body 为 `{"encrypt": "<base64>"}` 时用 `AES-256-CBC`（key = sha256(encrypt_key)，iv 为密文前 16 字节，PKCS#7 去填充）解密，依赖可选包 `cryptography`；未安装或解密失败抛 `ChannelError`（HTTP 500，日志记录原因）。
 - 事件：`header.event_type == "im.message.receive_v1"`，且 `event.sender.sender_type == "user"`，`event.message.message_type == "text"`；正文从 `event.message.content` 的 JSON 取 `text`，去掉 `@_user_\d+` 提及。按 `header.event_id`（缺省用 `message_id`）做去重（内存表上限 2048）。
 - 响应：校验通过即返回 200 `{"code": 0}`，把分发与回复交给后台线程池（默认 2 线程），不阻塞飞书回调。`close()` 等待在途任务结束。
@@ -294,9 +294,9 @@ class WebhookChannel(ABC):
 #### 微信公众号（`channels/wechat.py`）
 
 - 端点：`/webhooks/wechat`。构造时要求 `token`、`app_id`、`app_secret` 环境变量非空。仅支持明文/兼容模式：查询参数 `encrypt_type=aes` 时返回 400 并记录日志。
-- 签名：`sha1("".join(sorted([token, timestamp, nonce])))` 与 `signature` 常量时间比较；不通过返回 403。
+- 签名：`sha1("".join(sorted([token, timestamp, nonce])))` 与 `signature` 常量时间比较，且 `timestamp` 必须在当前时间 ±300 秒内；不通过返回 403。
 - `GET`：校验通过返回 `echostr` 纯文本。
-- `POST`：解析 XML（`ToUserName`、`FromUserName`、`CreateTime`、`MsgType`、`Content`、`MsgId`）。非 `text` 类型直接返回被动回复「目前只支持文字消息。」；空内容不回复。
+- `POST`：解析 XML（`ToUserName`、`FromUserName`、`CreateTime`、`MsgType`、`Content`、`MsgId`）。有 `MsgId` 时先查有界内存 LRU（上限 2048）：重复消息直接返回 `success`，不再分发/调用 LLM；新消息才继续处理。非 `text` 类型直接返回被动回复「目前只支持文字消息。」；空内容不回复。
 - 处理：提交线程池并等待 `reply_timeout_s`（默认 4.0 秒）。按时完成 → 返回被动回复 XML；超时 → 立即返回 `success`，任务完成后的回调再调用客服消息接口把答复补发（需要公众号具备客服消息权限，且用户 48 小时内有互动）。
 - 发送：`access_token` 缓存（提前 300 秒刷新），`POST /cgi-bin/message/custom/send?access_token=…`，body `{"touser": openid, "msgtype": "text", "text": {"content": text}}`；`errcode != 0` 抛 `ChannelError`。正文按 UTF-8 截断到 2000 字节并加 `…`。
 - 被动回复 XML 中的 `Content` 做 CDATA 安全处理（`]]>` 拆分转义）。
@@ -368,8 +368,8 @@ class WebhookServer:
 
 - 进程模型：单进程多线程。`WebhookServer` 用 `ThreadingHTTPServer`，每个请求一线程。
 - 每个渠道自带 `ThreadPoolExecutor(max_workers=2)` 处理耗时任务（飞书全异步；微信等 4 秒）。
-- `MemoryStore`、`SkillStore`、`Ledger`、`Sessions` 各自用锁保护读写；文件写入原子替换。
-- `EvolutionEngine.run` 用引擎级互斥锁串行；`Runtime` 用单线程执行器 + in-flight 集合防止同一会话重复排队。
+- `MemoryStore`、`SkillStore`、`SessionStore` 共享同一把实例级 `RLock`，`Ledger` 另有自己的追加锁；文件写入原子替换。
+- `EvolutionEngine.run` 用运行锁串行整轮进化（LLM 调用在状态锁之外，不阻塞对话）；快照→应用→记账与回滚在状态锁内完成；`remember` 在同一把状态锁内完成校验→快照→写入→记账。
 - LLM 客户端与 HTTP 客户端无共享可变状态（除 token 缓存的锁）。
 
 ## 7. 测试策略
@@ -378,13 +378,13 @@ class WebhookServer:
 
 | 层 | 文件 | 关键断言 |
 |---|---|---|
-| 领域锁 | `test_domain.py` | 初始化产物齐全；改宪章字节、改 lock 哈希、改签名、删 key、删账本均失败；重复 init 拒绝；坏宪章拒绝；账本 genesis 链通过 |
+| 领域锁 | `test_domain.py` | 初始化产物齐全；改宪章字节、改 lock 哈希、改签名、删 key、删账本均失败；替换另一领域的合法账本因创世 `domain_hash` 不一致失败；重复 init 拒绝；坏宪章拒绝 |
 | 存储 | `test_memory.py`、`test_skills.py` | 增改删、预算、持久化、渲染、召回；技能往返、版本递增、上限、领域标签 |
 | 校验器 | `test_validator.py` | 打分公式、阈值、长度/标签/置信度、密钥扫描、自修改扫描、去重 |
 | 进化 | `test_evolution.py` | 混合提案（合法 + 越界 + 密钥 + 重复 + 改领域）逐条裁决；水位推进与跳过；dry-run 零副作用；坏 JSON；预算拒绝；快照回滚 |
-| 代理 | `test_agent.py` | 提示词含宪章/记忆/技能；工具调用循环；`remember` 通过与拒绝；工具轮次上限；历史裁剪与会话落盘 |
+| 代理 | `test_agent.py` | 提示词含宪章/记忆/技能；工具调用循环；`remember` 通过（带快照、可按快照回滚）与拒绝；工具轮次上限；历史裁剪与会话落盘；状态锁共享 |
 | LLM/HTTP | `test_llm.py` | 请求头/体字段、工具 schema、响应解析、非 2xx 转 `LLMError`、缺密钥报 `ConfigError` |
-| 渠道 | `test_feishu.py`、`test_wechat.py` | 挑战、token/签名校验、加密事件（有 `cryptography` 时）、事件解析与去重、回复 API 调用；微信签名、echostr、XML 往返、超时转客服消息 |
+| 渠道 | `test_feishu.py`、`test_wechat.py` | 挑战、token/签名校验、时间窗过期拒绝、加密事件（有 `cryptography` 时）、事件解析与去重、回复 API 调用；微信签名、echostr、MsgId 重复只分发一次、XML 往返、超时转客服消息 |
 | 服务与端到端 | `test_server.py`、`test_e2e.py` | `/health`、404/405/413；真实 socket 起服务，模拟微信与飞书回调走完「回消息 → 自动/手动进化 → 记忆增长 → verify 通过」 |
 
 验收门槛（本地与 CI 相同）：`ruff check .` 通过、全部单测通过（有 `cryptography` 时包含加密事件用例）、`scripts/smoke.py` 用真实 HTTP 打 mock LLM 跑通 `init → chat（工具调用）→ evolve → verify → serve /health → rollback → 篡改检测`。

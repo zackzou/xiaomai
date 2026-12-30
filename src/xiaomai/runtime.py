@@ -65,21 +65,14 @@ class Runtime:
         genome = verify_instance(paths.root)
         config = load_config(paths.config)
         validator = Validator(genome)
-        memory = MemoryStore(paths, genome.evolution.memory_budget_chars, genome.slug)
-        skills = SkillStore(paths.skills_dir, genome)
-        ledger = Ledger(paths.ledger)
-        sessions = SessionStore(paths.sessions_dir)
-        llm_client: LLM = llm if llm is not None else OpenAICompatLLM.from_config(config.llm, http)
-        agent = Agent(
-            genome=genome,
-            memory=memory,
-            skills=skills,
-            llm=llm_client,
-            config=config,
-            validator=validator,
-            ledger=ledger,
-            sessions=sessions,
+        state_lock = threading.RLock()
+        memory = MemoryStore(
+            paths, genome.evolution.memory_budget_chars, genome.slug, lock=state_lock
         )
+        skills = SkillStore(paths.skills_dir, genome, lock=state_lock)
+        ledger = Ledger(paths.ledger)
+        sessions = SessionStore(paths.sessions_dir, lock=state_lock)
+        llm_client: LLM = llm if llm is not None else OpenAICompatLLM.from_config(config.llm, http)
         evolution = EvolutionEngine(
             paths=paths,
             genome=genome,
@@ -90,6 +83,19 @@ class Runtime:
             ledger=ledger,
             validator=validator,
             sessions=sessions,
+            lock=state_lock,
+        )
+        agent = Agent(
+            genome=genome,
+            memory=memory,
+            skills=skills,
+            llm=llm_client,
+            config=config,
+            validator=validator,
+            ledger=ledger,
+            sessions=sessions,
+            snapshotter=evolution,
+            state_lock=state_lock,
         )
         return cls(
             paths=paths,

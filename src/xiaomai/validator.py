@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from .domain import DomainGenome
 from .memory import KINDS
-from .skills import DESCRIPTION_MAX, DESCRIPTION_MIN, BODY_MIN, MAX_TAGS, WHEN_MIN, valid_skill_name
+from .skills import BODY_MIN, DESCRIPTION_MAX, DESCRIPTION_MIN, MAX_TAGS, WHEN_MIN, valid_skill_name
 from .util import normalize_space, normalize_tags
 
 MIN_MEMORY_CHARS = 6

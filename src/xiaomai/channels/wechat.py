@@ -6,6 +6,8 @@ Protocol summary:
   ~5 seconds, so the dispatcher is awaited up to ``reply_timeout_s`` (default 4 s).
   If it finishes in time, return a passive text reply XML; otherwise return
   ``success`` and send the answer later through the customer-service message API.
+  Requests whose timestamp is outside ±300 s are rejected; duplicate ``MsgId``
+  values (bounded in-memory LRU) are acknowledged with ``success`` without dispatching.
 - Plaintext/compatible mode only; ``encrypt_type=aes`` is rejected explicitly.
 """
 
@@ -17,6 +19,7 @@ import logging
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -26,11 +29,18 @@ from ..config import WeChatConfig, required_env
 from ..errors import ChannelError, HttpRequestError
 from ..http import HttpClient
 from ..util import truncate_utf8
-from .base import InboundMessage, WebhookChannel, WebhookResponse
+from .base import (
+    InboundMessage,
+    WebhookChannel,
+    WebhookResponse,
+    timestamp_within_window,
+)
 
 logger = logging.getLogger("xiaomai.channels.wechat")
 
 _MAX_TEXT_BYTES = 2000
+_SEEN_LIMIT = 2048
+_SIGNATURE_MAX_AGE_S = 300
 
 
 def _cdata(value: str) -> str:
@@ -82,6 +92,8 @@ class WeChatChannel(WebhookChannel):
         self._access_token = ""
         self._token_expires_at = 0.0
         self._token_lock = threading.Lock()
+        self._seen: OrderedDict[str, None] = OrderedDict()
+        self._seen_lock = threading.Lock()
 
     # -- helpers -------------------------------------------------------------
 
@@ -91,9 +103,21 @@ class WeChatChannel(WebhookChannel):
     def signature_ok(self, signature: str, timestamp: str, nonce: str) -> bool:
         if not signature or not timestamp or not nonce:
             return False
+        if not timestamp_within_window(timestamp, _SIGNATURE_MAX_AGE_S):
+            return False
         parts = sorted([self.token, timestamp, nonce])
         expected = hashlib.sha1("".join(parts).encode("utf-8")).hexdigest()
         return hmac.compare_digest(expected, signature)
+
+    def _remember_message(self, key: str) -> bool:
+        """Return False for a duplicate MsgId; keep at most ``_SEEN_LIMIT`` keys."""
+        with self._seen_lock:
+            if key in self._seen:
+                return False
+            self._seen[key] = None
+            while len(self._seen) > _SEEN_LIMIT:
+                self._seen.popitem(last=False)
+            return True
 
     def _get_access_token(self) -> str:
         now = time.monotonic()
@@ -159,6 +183,10 @@ class WeChatChannel(WebhookChannel):
         to_user = fields.get("ToUserName", "")
         if not from_user or not to_user:
             return WebhookResponse.text("invalid message", status=400)
+        msg_id = fields.get("MsgId", "")
+        if msg_id and not self._remember_message(msg_id):
+            logger.info("duplicate wechat message ignored: %s", msg_id)
+            return WebhookResponse.text("success")
         if fields.get("MsgType", "") != "text":
             content = truncate_utf8("目前只支持文字消息。", _MAX_TEXT_BYTES)
             return WebhookResponse.xml(passive_text_xml(from_user, to_user, content))
@@ -167,7 +195,7 @@ class WeChatChannel(WebhookChannel):
             return WebhookResponse.text("success")
         inbound = InboundMessage(
             channel=self.name,
-            message_id=fields.get("MsgId", ""),
+            message_id=msg_id,
             chat_id=from_user,
             user_id=from_user,
             text=content,

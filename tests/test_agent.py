@@ -44,7 +44,9 @@ class AgentTest(unittest.TestCase):
             self.assertIn("领域锁定规则（最高优先级）", system["content"])
             self.assertIn("domain-brief", system["content"])
             self.assertIn("当前对话渠道：cli", system["content"])
-            self.assertEqual(first_call["messages"][1], {"role": "user", "content": "ALD 前驱体怎么选？"})
+            self.assertEqual(
+                first_call["messages"][1], {"role": "user", "content": "ALD 前驱体怎么选？"}
+            )
             tool_names = {tool["function"]["name"] for tool in first_call["tools"]}
             self.assertEqual(tool_names, {"recall", "skill_view", "remember"})
             self.assertNotIn("domain.toml", json.dumps(first_call["tools"], ensure_ascii=False))
@@ -144,17 +146,27 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(entries[0].source, "agent")
             self.assertEqual(entries[0].tags, ["ald", "前驱体"])
             tool_message = fake.calls[1]["messages"][-1]
-            self.assertEqual(json.loads(tool_message["content"]), {"stored": entries[0].id})
+            tool_payload = json.loads(tool_message["content"])
+            snapshot_id = tool_payload["snapshot"]
+            self.assertEqual(tool_payload["stored"], entries[0].id)
+            self.assertIsInstance(snapshot_id, str)
+            self.assertTrue((self.paths.snapshots_dir / f"{snapshot_id}.json").is_file())
             records = [entry.record for entry in Ledger(self.paths.ledger).entries()]
             self.assertEqual(records[-1]["type"], "memory.agent_add")
             self.assertEqual(records[-1]["status"], "accepted")
             self.assertEqual(records[-1]["session_id"], "cli:mem")
             self.assertEqual(records[-1]["payload"]["id"], entries[0].id)
+            self.assertEqual(records[-1]["payload"]["snapshot"], snapshot_id)
             # The stored memory appears in the next system prompt.
             fake._responses = [LLMResponse(content="好的")]  # noqa: SLF001
             runtime.chat("我刚才让你记什么？", session_id="cli:mem")
             system = fake.calls[-1]["messages"][0]["content"]
             self.assertIn("ALD 前驱体需要关注蒸气压与热稳定性", system)
+            # Each remember write has its own snapshot, so it can be rolled back alone.
+            report = runtime.rollback(snapshot_id)
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(runtime.memory.list(), [])
+            self.assertEqual(runtime.skills.list()[0].name, "domain-brief")
         finally:
             runtime.close()
 
@@ -277,6 +289,16 @@ class AgentTest(unittest.TestCase):
         runtime = open_runtime(self.home, llm=FakeLLM([LLMResponse(content="   ")]))
         try:
             self.assertEqual(runtime.chat("你好"), "（模型未返回内容）")
+        finally:
+            runtime.close()
+
+    def test_state_stores_share_one_lock(self) -> None:
+        runtime = open_runtime(self.home, llm=FakeLLM([]))
+        try:
+            lock = runtime.memory._lock  # noqa: SLF001
+            self.assertIs(runtime.skills._lock, lock)  # noqa: SLF001
+            self.assertIs(runtime.sessions._lock, lock)  # noqa: SLF001
+            self.assertIs(runtime.evolution._lock, lock)  # noqa: SLF001
         finally:
             runtime.close()
 

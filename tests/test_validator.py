@@ -104,7 +104,9 @@ class ValidatorTest(unittest.TestCase):
             with self.subTest(text=text):
                 result = self.validator.validate_memory("lesson", text, ["ALD"], 0.8)
                 self.assertFalse(result.ok)
-                self.assertTrue(any("领域锁定" in reason for reason in result.reasons), result.reasons)
+                self.assertTrue(
+                    any("领域锁定" in reason for reason in result.reasons), result.reasons
+                )
 
     def test_memory_mentions_domain_terms_not_flagged(self) -> None:
         for text in (

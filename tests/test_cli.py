@@ -36,9 +36,8 @@ class CliTest(unittest.TestCase):
 
     def test_version(self) -> None:
         stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            with self.assertRaises(SystemExit) as ctx:
-                main(["--version"])
+        with contextlib.redirect_stdout(stdout), self.assertRaises(SystemExit) as ctx:
+            main(["--version"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("xiaomai 0.1.0", stdout.getvalue())
 

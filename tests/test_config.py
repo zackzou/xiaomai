@@ -58,21 +58,20 @@ class ConfigTest(unittest.TestCase):
             ),
         }
         for label, text in cases.items():
-            with self.subTest(label=label):
-                with self.assertRaises(ConfigError):
-                    parse_config(text)
+            with self.subTest(label=label), self.assertRaises(ConfigError):
+                parse_config(text)
 
     def test_required_env(self) -> None:
         with mock.patch.dict(os.environ, {"XM_TEST_KEY": "  value  "}):
             self.assertEqual(required_env("XM_TEST_KEY", "测试"), "value")
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(ConfigError, "XM_TEST_KEY"):
-                required_env("XM_TEST_KEY", "测试")
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+            ConfigError, "XM_TEST_KEY"
+        ):
+            required_env("XM_TEST_KEY", "测试")
 
     def test_load_config_missing_file(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ConfigError):
-                load_config(Path(tmp) / "config.toml")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ConfigError):
+            load_config(Path(tmp) / "config.toml")
 
 
 if __name__ == "__main__":

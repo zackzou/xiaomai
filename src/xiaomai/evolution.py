@@ -177,6 +177,7 @@ class EvolutionEngine:
         ledger: Ledger,
         validator: Validator,
         sessions: SessionStore,
+        lock: Any = None,
     ) -> None:
         self.paths = paths
         self.genome = genome
@@ -187,7 +188,8 @@ class EvolutionEngine:
         self.ledger = ledger
         self.validator = validator
         self.sessions = sessions
-        self._lock = threading.RLock()
+        self._lock = lock if lock is not None else threading.RLock()
+        self._run_lock = threading.RLock()
 
     # -- state ---------------------------------------------------------------
 
@@ -225,6 +227,18 @@ class EvolutionEngine:
         return self.pending(session_id) > 0
 
     # -- snapshots -----------------------------------------------------------
+
+    def create_snapshot(self) -> str:
+        """Create a full-state snapshot and return its ID (used by evolve and remember)."""
+        with self._lock:
+            return self._create_snapshot()
+
+    def discard_snapshot(self, snapshot_id: str) -> None:
+        """Delete a snapshot created for a write that did not happen."""
+        if not SNAPSHOT_ID_RE.fullmatch(snapshot_id or ""):
+            return
+        with self._lock:
+            self._delete_snapshot(snapshot_id)
 
     def _create_snapshot(self) -> str:
         snapshot_id = f"{utc_now_compact()}-{secrets.token_hex(2)}"
@@ -272,38 +286,38 @@ class EvolutionEngine:
 
     def run(self, session_id: str | None = None, dry_run: bool = False) -> EvolutionReport:
         """Process unprocessed session messages into memory/skill updates."""
-        with self._lock:
+        with self._run_lock:
             return self._run_locked(session_id=session_id, dry_run=dry_run)
 
     def _run_locked(self, *, session_id: str | None, dry_run: bool) -> EvolutionReport:
-        state = self._load_state()
-        session_ids = [session_id] if session_id else self.sessions.list_ids()
-        targets: list[tuple[str, int]] = []
-        transcript_parts: list[str] = []
         max_messages = self.config.evolution.max_transcript_messages
-        for sid in session_ids:
-            records = self.sessions.records(sid)
-            processed = int(state["sessions"].get(sid, 0))
-            if processed >= len(records):
-                continue
-            new_records = records[processed:][-max_messages:]
-            targets.append((sid, len(records)))
-            lines = [f"## 会话 {sid}"]
-            for record in new_records:
-                role = "用户" if record.get("role") == "user" else "助手"
-                lines.append(f"{role}：{record.get('content', '')}")
-            transcript_parts.append("\n".join(lines))
-        if not targets:
-            return EvolutionReport(status="empty", message="没有待处理的对话消息")
+        with self._lock:
+            state = self._load_state()
+            session_ids = [session_id] if session_id else self.sessions.list_ids()
+            targets: list[tuple[str, int]] = []
+            transcript_parts: list[str] = []
+            for sid in session_ids:
+                records = self.sessions.records(sid)
+                processed = int(state["sessions"].get(sid, 0))
+                if processed >= len(records):
+                    continue
+                new_records = records[processed:][-max_messages:]
+                targets.append((sid, len(records)))
+                lines = [f"## 会话 {sid}"]
+                for record in new_records:
+                    role = "用户" if record.get("role") == "user" else "助手"
+                    lines.append(f"{role}：{record.get('content', '')}")
+                transcript_parts.append("\n".join(lines))
+            if not targets:
+                return EvolutionReport(status="empty", message="没有待处理的对话消息")
+            user_prompt = prompts.evolution_user_prompt(
+                genome=self.genome,
+                memory_lines=self.memory.render_for_prompt(),
+                skill_index=self.skills.index_for_prompt(),
+                transcript="\n\n".join(transcript_parts),
+            )
         target_sessions = [sid for sid, _ in targets]
         ledger_session = target_sessions[0] if len(target_sessions) == 1 else None
-
-        user_prompt = prompts.evolution_user_prompt(
-            genome=self.genome,
-            memory_lines=self.memory.render_for_prompt(),
-            skill_index=self.skills.index_for_prompt(),
-            transcript="\n\n".join(transcript_parts),
-        )
         try:
             response = self.llm.chat(
                 [
@@ -323,78 +337,80 @@ class EvolutionEngine:
             proposal = parse_proposal(response.content)
         except ProposalError as exc:
             if not dry_run:
-                self._record(
-                    record_type="proposal.rejected",
-                    status="rejected",
-                    payload={"error": str(exc), "snippet": response.content[:200]},
-                    reasons=[str(exc)],
-                )
+                with self._lock:
+                    self._record(
+                        record_type="proposal.rejected",
+                        status="rejected",
+                        payload={"error": str(exc), "snippet": response.content[:200]},
+                        reasons=[str(exc)],
+                    )
             return EvolutionReport(
                 status="error",
                 message=f"提案解析失败：{exc}",
                 sessions=target_sessions,
             )
 
-        accepted: list[dict[str, Any]] = []
-        rejected: list[dict[str, Any]] = []
-        snapshot_id: str | None = None if dry_run else self._create_snapshot()
-        for item in proposal.memory:
-            self._apply_memory(
-                item, accepted, rejected, dry_run=dry_run, session_id=ledger_session
-            )
-        for skill_item in proposal.skills:
-            self._apply_skill(
-                skill_item, accepted, rejected, dry_run=dry_run, session_id=ledger_session
-            )
+        with self._lock:
+            accepted: list[dict[str, Any]] = []
+            rejected: list[dict[str, Any]] = []
+            snapshot_id: str | None = None if dry_run else self._create_snapshot()
+            for item in proposal.memory:
+                self._apply_memory(
+                    item, accepted, rejected, dry_run=dry_run, session_id=ledger_session
+                )
+            for skill_item in proposal.skills:
+                self._apply_skill(
+                    skill_item, accepted, rejected, dry_run=dry_run, session_id=ledger_session
+                )
 
-        if dry_run:
+            if dry_run:
+                return EvolutionReport(
+                    status="ok",
+                    message="dry-run：校验完成，未写入任何变更",
+                    sessions=target_sessions,
+                    accepted=accepted,
+                    rejected=rejected,
+                    snapshot=None,
+                )
+            if accepted:
+                self._record(
+                    record_type="run.summary",
+                    status="ok",
+                    payload={
+                        "sessions": target_sessions,
+                        "accepted": len(accepted),
+                        "rejected": len(rejected),
+                        "snapshot": snapshot_id,
+                    },
+                )
+            else:
+                if snapshot_id is not None:
+                    self._delete_snapshot(snapshot_id)
+                    snapshot_id = None
+                self._record(
+                    record_type="run.summary",
+                    status="ok",
+                    payload={
+                        "sessions": target_sessions,
+                        "accepted": 0,
+                        "rejected": len(rejected),
+                        "snapshot": None,
+                    },
+                )
+            for sid, count in targets:
+                state["sessions"][sid] = count
+            self._save_state(state)
             return EvolutionReport(
                 status="ok",
-                message="dry-run：校验完成，未写入任何变更",
+                message=(
+                    f"进化完成：接受 {len(accepted)} 条，拒绝 {len(rejected)} 条"
+                    + (f"，快照 {snapshot_id}" if snapshot_id else "，无变更未保留快照")
+                ),
                 sessions=target_sessions,
                 accepted=accepted,
                 rejected=rejected,
-                snapshot=None,
+                snapshot=snapshot_id,
             )
-        if accepted:
-            self._record(
-                record_type="run.summary",
-                status="ok",
-                payload={
-                    "sessions": target_sessions,
-                    "accepted": len(accepted),
-                    "rejected": len(rejected),
-                    "snapshot": snapshot_id,
-                },
-            )
-        else:
-            if snapshot_id is not None:
-                self._delete_snapshot(snapshot_id)
-                snapshot_id = None
-            self._record(
-                record_type="run.summary",
-                status="ok",
-                payload={
-                    "sessions": target_sessions,
-                    "accepted": 0,
-                    "rejected": len(rejected),
-                    "snapshot": None,
-                },
-            )
-        for sid, count in targets:
-            state["sessions"][sid] = count
-        self._save_state(state)
-        return EvolutionReport(
-            status="ok",
-            message=(
-                f"进化完成：接受 {len(accepted)} 条，拒绝 {len(rejected)} 条"
-                + (f"，快照 {snapshot_id}" if snapshot_id else "，无变更未保留快照")
-            ),
-            sessions=target_sessions,
-            accepted=accepted,
-            rejected=rejected,
-            snapshot=snapshot_id,
-        )
 
     def _reject(
         self,
@@ -765,7 +781,7 @@ class EvolutionEngine:
 
     def rollback(self, snapshot_id: str) -> EvolutionReport:
         """Restore memory and skills from a snapshot and record the rollback."""
-        with self._lock:
+        with self._run_lock, self._lock:
             if not SNAPSHOT_ID_RE.fullmatch(snapshot_id or ""):
                 raise ValidationError("快照 ID 不合法（只允许字母、数字、下划线与连字符）")
             path = self.paths.snapshots_dir / f"{snapshot_id}.json"

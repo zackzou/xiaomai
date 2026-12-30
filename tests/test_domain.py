@@ -58,9 +58,8 @@ class DomainTest(unittest.TestCase):
             "not toml": "version = [",
         }
         for label, text in cases.items():
-            with self.subTest(label=label):
-                with self.assertRaises(ConfigError):
-                    parse_genome(text)
+            with self.subTest(label=label), self.assertRaises(ConfigError):
+                parse_genome(text)
 
     def test_init_creates_locked_instance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,9 +145,8 @@ class DomainTest(unittest.TestCase):
                 verify_instance(home)
 
     def test_uninitialized_home_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(DomainLockError):
-                verify_instance(Path(tmp) / "missing")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(DomainLockError):
+            verify_instance(Path(tmp) / "missing")
 
     def test_deleted_ledger_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,6 +164,21 @@ class DomainTest(unittest.TestCase):
             ledger_path.write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
             with self.assertRaisesRegex(LedgerIntegrityError, "hash"):
                 verify_instance(home)
+
+    def test_valid_ledger_from_other_domain_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first = make_instance(tmp)
+            second = Path(tmp) / "second"
+            other_domain = Path(tmp) / "other.toml"
+            other_domain.write_text(
+                MINIMAL_GENOME.replace('slug = "test-domain"', 'slug = "other-domain"'),
+                encoding="utf-8",
+            )
+            init_instance(second, other_domain)
+            other_ledger = second / "evolution" / "ledger.jsonl"
+            (first / "evolution" / "ledger.jsonl").write_bytes(other_ledger.read_bytes())
+            with self.assertRaisesRegex(DomainLockError, "创世记录"):
+                verify_instance(first)
 
 
 if __name__ == "__main__":

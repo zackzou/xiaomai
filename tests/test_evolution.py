@@ -73,9 +73,8 @@ class ParseProposalTest(unittest.TestCase):
             json.dumps({"memory": ["bad"]}),
             json.dumps({"memory": [], "skills": "bad"}),
         ):
-            with self.subTest(text=text[:30]):
-                with self.assertRaises(ProposalError):
-                    parse_proposal(text)
+            with self.subTest(text=text[:30]), self.assertRaises(ProposalError):
+                parse_proposal(text)
 
     def test_bad_confidence_becomes_invalid(self) -> None:
         parsed = parse_proposal(
@@ -272,7 +271,11 @@ class EvolutionTest(unittest.TestCase):
                             "description": "CMP 抛光液关键参数与常见问题清单",
                             "when_to_use": "用户讨论 CMP 抛光液配方或缺陷时",
                             "domain_tags": ["CMP", "抛光液"],
-                            "body": "# CMP 抛光液要点\n\n1. 记录 pH、粒径分布与去除速率。\n2. 区分事实与推断，注明出处。\n",
+                            "body": (
+                                "# CMP 抛光液要点\n\n"
+                                "1. 记录 pH、粒径分布与去除速率。\n"
+                                "2. 区分事实与推断，注明出处。\n"
+                            ),
                             "reason": "对话中的可复用要点",
                         }
                     ],
@@ -426,9 +429,8 @@ class EvolutionTest(unittest.TestCase):
         runtime = open_runtime(self.home, llm=fake)
         try:
             for bad in ("../etc", "nope", "", "a b"):
-                with self.subTest(bad=bad):
-                    with self.assertRaises(ValidationError):
-                        runtime.rollback(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                    runtime.rollback(bad)
         finally:
             runtime.close()
 

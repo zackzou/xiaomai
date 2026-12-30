@@ -8,7 +8,7 @@ import unittest
 
 from tests.helpers import make_instance
 from xiaomai.domain import verify_instance
-from xiaomai.errors import ValidationError
+from xiaomai.errors import StoreError, ValidationError
 from xiaomai.memory import MemoryStore
 from xiaomai.paths import InstancePaths
 
@@ -120,9 +120,9 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(self.store.list(), [])
         self.store.import_state(state)
         self.assertEqual([item.id for item in self.store.list()], [entry.id])
-        with self.assertRaises(Exception):
+        with self.assertRaises(StoreError):
             self.store.import_state({"entries": "bad"})
-        with self.assertRaises(Exception):
+        with self.assertRaises(StoreError):
             self.store.import_state({"entries": [{"id": "M-1"}]})
 
 

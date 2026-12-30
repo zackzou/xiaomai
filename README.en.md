@@ -24,7 +24,7 @@ memory and skills start accumulating noise. `xiaomai` makes the domain the genom
   be rolled back.
 - **Feishu + WeChat Official Account.** Feishu event subscription (token/signature verification,
   URL challenge, encrypted events, event dedupe, async reply) and WeChat Official Account callback
-  (signature check, passive XML reply, customer-service fallback on timeout).
+  (signature + timestamp window, MsgId dedupe, passive XML reply, customer-service fallback on timeout).
 - **Zero runtime dependencies.** Python standard library only; `cryptography` is optional and only
   needed for encrypted Feishu events.
 - **Honest security model.** Tamper-evidence against accidents and prompt-driven writes, not

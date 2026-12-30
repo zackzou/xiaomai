@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -272,9 +273,10 @@ class FeishuTest(unittest.TestCase):
             config = dataclasses.replace(FeishuConfig(), api_base="https://feishu.test")
             channel = FeishuChannel(config, http=self.http)
 
-        def signed_post(payload: dict, signature: str | None = None):
+        def signed_post(payload: dict, signature: str | None = None, timestamp: str | None = None):
             raw = json.dumps(payload, ensure_ascii=False)
-            timestamp, nonce = "1700000000", "n1"
+            timestamp = str(int(time.time())) if timestamp is None else timestamp
+            nonce = "n1"
             expected = hashlib.sha256(
                 (timestamp + nonce + ENCRYPT_KEY + raw).encode("utf-8")
             ).hexdigest()
@@ -288,6 +290,8 @@ class FeishuTest(unittest.TestCase):
         payload = {"type": "url_verification", "challenge": "c1", "token": TOKEN}
         self.assertEqual(json.loads(signed_post(payload).body), {"challenge": "c1"})
         self.assertEqual(signed_post(payload, signature="0" * 64).status, 401)
+        stale = str(int(time.time()) - 301)
+        self.assertEqual(signed_post(payload, timestamp=stale).status, 401)
         self.assertEqual(channel.handle_http("POST", {}, json.dumps(payload).encode()).status, 401)
 
         # Encrypted-looking payload without cryptography installed (or with bad ciphertext).
@@ -321,7 +325,7 @@ class FeishuTest(unittest.TestCase):
         ciphertext = encryptor.update(padded) + encryptor.finalize()
         envelope = {"encrypt": base64.b64encode(iv + ciphertext).decode("ascii")}
         raw = json.dumps(envelope)
-        timestamp, nonce = "1700000000", "n1"
+        timestamp, nonce = str(int(time.time())), "n1"
         signature = hashlib.sha256(
             (timestamp + nonce + ENCRYPT_KEY + raw).encode("utf-8")
         ).hexdigest()

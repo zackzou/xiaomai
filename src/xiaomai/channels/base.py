@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -51,6 +52,16 @@ class WebhookResponse:
 def lower_headers(headers: Mapping[str, str]) -> dict[str, str]:
     """Return request headers with lowercase names."""
     return {str(key).lower(): str(value) for key, value in headers.items()}
+
+
+def timestamp_within_window(timestamp: str, max_age_s: int, *, now: float | None = None) -> bool:
+    """Return True when ``timestamp`` is an integer within ``max_age_s`` seconds of now."""
+    try:
+        value = int(timestamp)
+    except (TypeError, ValueError):
+        return False
+    current = time.time() if now is None else now
+    return abs(current - value) <= max_age_s
 
 
 class WebhookChannel(ABC):

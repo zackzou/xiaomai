@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from .ledger import Ledger
 from .llm import LLM, LLMResponse
 from .memory import MemoryStore
 from .skills import SkillStore
-from .tools import build_default_tools
+from .tools import Snapshotter, build_default_tools
 from .util import utc_now
 from .validator import Validator
 
@@ -33,9 +34,9 @@ _SAFE_SESSION_RE = re.compile(r"[^A-Za-z0-9_.-]")
 class SessionStore:
     """Append-only JSONL transcripts, one file per session ID."""
 
-    def __init__(self, sessions_dir: Path) -> None:
+    def __init__(self, sessions_dir: Path, *, lock: Any = None) -> None:
         self._dir = Path(sessions_dir)
-        self._lock = threading.RLock()
+        self._lock = lock if lock is not None else threading.RLock()
 
     def _path(self, session_id: str) -> Path:
         safe = _SAFE_SESSION_RE.sub("_", session_id)[:48]
@@ -140,6 +141,8 @@ class Agent:
     validator: Validator
     ledger: Ledger
     sessions: SessionStore
+    snapshotter: Snapshotter | None = None
+    state_lock: Any = None
 
     def system_prompt(self, *, now: str | None = None, channel: str | None = None) -> str:
         return prompts.agent_system_prompt(
@@ -155,19 +158,24 @@ class Agent:
         if not isinstance(text, str) or not text.strip():
             raise ValidationError("消息内容不能为空")
         user_text = text.strip()
-        history = self.sessions.messages(
-            session_id, limit=self.config.agent.history_messages
-        )
+        lock = self.state_lock if self.state_lock is not None else nullcontext()
+        with lock:
+            history = self.sessions.messages(
+                session_id, limit=self.config.agent.history_messages
+            )
+            system_content = self.system_prompt(channel=channel)
         registry = build_default_tools(
             memory=self.memory,
             skills=self.skills,
             validator=self.validator,
             ledger=self.ledger,
             session_id=session_id,
+            snapshotter=self.snapshotter,
+            state_lock=self.state_lock,
         )
         tool_specs = registry.specs()
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.system_prompt(channel=channel)},
+            {"role": "system", "content": system_content},
             *history,
             {"role": "user", "content": user_text},
         ]
@@ -186,8 +194,9 @@ class Agent:
             response = self.llm.chat(messages, tools=None)
             final_text = response.content
         answer = final_text.strip() if final_text.strip() else "（模型未返回内容）"
-        self.sessions.append(session_id, "user", user_text)
-        self.sessions.append(session_id, "assistant", answer)
+        with lock:
+            self.sessions.append(session_id, "user", user_text)
+            self.sessions.append(session_id, "assistant", answer)
         return answer
 
 

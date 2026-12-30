@@ -317,5 +317,17 @@ def verify_instance(home: Path) -> DomainGenome:
         raise DomainLockError(f"领域宪章解析失败：{exc}") from exc
     if genome.version != lock["genome_version"]:
         raise DomainLockError("领域锁记录的宪章版本与 domain.toml 不一致")
-    Ledger(paths.ledger).verify()
+    ledger = Ledger(paths.ledger)
+    ledger.verify()
+    genesis = ledger.entries()[0].record
+    payload = genesis.get("payload")
+    anchored = payload.get("domain_hash") if isinstance(payload, dict) else None
+    if (
+        genesis.get("type") != "genesis"
+        or not isinstance(anchored, str)
+        or not hmac.compare_digest(anchored, domain_hash)
+    ):
+        raise DomainLockError(
+            "账本创世记录与领域锁不一致：账本的 domain_hash 不匹配（可能替换了账本）"
+        )
     return genome

@@ -8,7 +8,7 @@ import unittest
 
 from tests.helpers import make_instance
 from xiaomai.domain import verify_instance
-from xiaomai.errors import ValidationError
+from xiaomai.errors import StoreError, ValidationError
 from xiaomai.paths import InstancePaths
 from xiaomai.skills import Skill, SkillStore, dump_skill, parse_skill_text
 
@@ -98,9 +98,8 @@ class SkillTest(unittest.TestCase):
             "bad when": dataclasses.replace(make_skill(), when_to_use="x"),
         }
         for label, skill in cases.items():
-            with self.subTest(label=label):
-                with self.assertRaises(ValidationError):
-                    self.store.create(skill)
+            with self.subTest(label=label), self.assertRaises(ValidationError):
+                self.store.create(skill)
         with self.assertRaises(ValidationError):
             self.store.update(
                 "nope",
@@ -139,9 +138,9 @@ class SkillTest(unittest.TestCase):
         skill = make_skill()
         text = dump_skill(skill)
         self.assertIn('name = "ald-precursor-checklist"', text)
-        with self.assertRaises(Exception):
+        with self.assertRaises(StoreError):
             parse_skill_text("no front matter")
-        with self.assertRaises(Exception):
+        with self.assertRaises(StoreError):
             parse_skill_text("+++\nname = \n+++\nbody")
 
 

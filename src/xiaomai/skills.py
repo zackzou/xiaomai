@@ -178,10 +178,10 @@ def genesis_skill(genome: DomainGenome) -> Skill:
 class SkillStore:
     """Thread-safe skill directory with structural validation and versioning."""
 
-    def __init__(self, skills_dir: Path, genome: DomainGenome) -> None:
+    def __init__(self, skills_dir: Path, genome: DomainGenome, *, lock: Any = None) -> None:
         self._dir = Path(skills_dir)
         self._genome = genome
-        self._lock = threading.RLock()
+        self._lock = lock if lock is not None else threading.RLock()
 
     def initialize(self) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)

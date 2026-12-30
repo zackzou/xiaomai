@@ -81,7 +81,8 @@ def feishu_event(
     }
 
 
-def wechat_query(timestamp: str = "1700000000", nonce: str = "n1", **extra: str) -> dict[str, str]:
+def wechat_query(timestamp: str | None = None, nonce: str = "n1", **extra: str) -> dict[str, str]:
+    timestamp = str(int(time.time())) if timestamp is None else timestamp
     signature = hashlib.sha1(
         "".join(sorted([WECHAT_TOKEN, timestamp, nonce])).encode("utf-8")
     ).hexdigest()
@@ -98,7 +99,7 @@ def wechat_xml(content: str = "ALD 前驱体怎么选？") -> bytes:
         f"<Content><![CDATA[{content}]]></Content>"
         "<MsgId>987654321</MsgId>"
         "</xml>"
-    ).encode("utf-8")
+    ).encode()
 
 
 class E2ETest(unittest.TestCase):
@@ -362,13 +363,15 @@ class BuildChannelsTest(unittest.TestCase):
 
     def test_enabled_channel_without_env_fails(self) -> None:
         config = parse_config("[channels.feishu]\nenabled = true\n")
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(ConfigError, "FEISHU_APP_ID"):
-                build_channels(config)
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+            ConfigError, "FEISHU_APP_ID"
+        ):
+            build_channels(config)
         config = parse_config("[channels.wechat]\nenabled = true\n")
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(ConfigError, "WECHAT_TOKEN"):
-                build_channels(config)
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+            ConfigError, "WECHAT_TOKEN"
+        ):
+            build_channels(config)
 
 
 if __name__ == "__main__":
