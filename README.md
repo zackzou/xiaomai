@@ -63,7 +63,7 @@ xiaomai --home ~/.xiaomai evolve --dry-run
 
 ```bash
 make test     # 标准库 unittest，全程临时实例、不联网
-make smoke    # 起本地 mock LLM，真实 HTTP 跑通 init → chat(工具调用) → evolve → serve /health → rollback → 篡改检测
+make smoke    # 离线冒烟：init → verify → 篡改检测 → chat（脚本化 LLM）→ evolve（dry-run + 应用）→ /health 真实 HTTP → rollback
 ```
 
 ## 配置与运行
