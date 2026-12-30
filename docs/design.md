@@ -155,7 +155,7 @@ updated_at = "2026-12-31T09:00:00Z"
 - 校验规则：seq 从 0 连续递增；`prev_hash` 等于上一条 `hash`；重新计算的 `hash` 等于记录值；空行/坏 JSON 直接报 `LedgerIntegrityError`。
 - 账本缺失视为完整性失败（`init` 一定写入 `genesis`，所以正常实例不会缺失）。
 - `evolution/state.json`：`{"sessions": {"<session_id>": <processed_message_count>}}`。
-- 会话文件 `sessions/<safe>-<sha1(session_id)[:8]>.jsonl`，每行 `{"ts", "role": "user|assistant", "content"}`；`safe` 为把非 `[A-Za-z0-9_.-]` 字符替换为 `_` 并截断到 48 字符。
+- 会话文件 `sessions/<safe>-<sha256(session_id)[:16]>.jsonl`，每行 `{"ts", "role": "user|assistant", "content"}`；`safe` 为把非 `[A-Za-z0-9_.-]` 字符替换为 `_` 并截断到 48 字符。
 
 ## 3. 模块接口
 

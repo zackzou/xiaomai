@@ -215,7 +215,7 @@ flowchart TD
 ├── skills/
 │   └── domain-brief/SKILL.md
 ├── sessions/
-│   └── <safe-session-id>-<hash8>.jsonl
+│   └── <safe-session-id>-<hash16>.jsonl
 └── evolution/
     ├── ledger.jsonl       # 哈希链账本
     ├── state.json         # 各会话已处理消息数

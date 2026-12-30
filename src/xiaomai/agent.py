@@ -40,7 +40,7 @@ class SessionStore:
 
     def _path(self, session_id: str) -> Path:
         safe = _SAFE_SESSION_RE.sub("_", session_id)[:48]
-        digest = hashlib.sha1(session_id.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
         return self._dir / f"{safe}-{digest}.jsonl"
 
     @staticmethod
