@@ -17,6 +17,24 @@ from typing import Any
 from . import __version__
 from .errors import HttpRequestError
 
+DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so Authorization headers cannot be forwarded elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise HttpRequestError(
+            f"拒绝跟随 HTTP 重定向（{code}）：避免把请求头或密钥转发到其他地址"
+        )
+
+
+def _read_limited(stream: Any, limit: int) -> bytes:
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise HttpRequestError(f"HTTP 响应过大：超过 {limit} 字节上限")
+    return data
+
 
 @dataclass(frozen=True)
 class HttpResponse:
@@ -39,8 +57,16 @@ class HttpResponse:
 class HttpClient:
     """Thin synchronous HTTP client with an injectable-for-tests interface."""
 
-    def __init__(self, user_agent: str | None = None) -> None:
+    def __init__(
+        self,
+        user_agent: str | None = None,
+        *,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    ) -> None:
+        if max_response_bytes <= 0:
+            raise ValueError("max_response_bytes 必须大于 0")
         self.user_agent = user_agent or f"xiaomai/{__version__}"
+        self.max_response_bytes = max_response_bytes
 
     def request(
         self,
@@ -63,15 +89,16 @@ class HttpClient:
         request = urllib.request.Request(
             url, data=payload, headers=request_headers, method=method.upper()
         )
+        opener = urllib.request.build_opener(_NoRedirectHandler())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return HttpResponse(
                     status=response.status,
                     headers={key.lower(): value for key, value in response.headers.items()},
-                    body=response.read(),
+                    body=_read_limited(response, self.max_response_bytes),
                 )
         except urllib.error.HTTPError as exc:
-            body = exc.read() if exc.fp is not None else b""
+            body = _read_limited(exc, self.max_response_bytes) if exc.fp is not None else b""
             headers_out = (
                 {key.lower(): value for key, value in exc.headers.items()} if exc.headers else {}
             )

@@ -136,6 +136,9 @@ class Runtime:
     def rollback(self, snapshot_id: str) -> EvolutionReport:
         return self.evolution.rollback(snapshot_id)
 
+    def prune_snapshots(self, keep: int | None = None) -> list[str]:
+        return self.evolution.prune_snapshots(keep)
+
     # -- auto evolution ------------------------------------------------------
 
     def _maybe_auto_evolve(self, session_id: str) -> None:

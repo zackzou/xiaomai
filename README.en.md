@@ -60,7 +60,7 @@ make smoke    # offline smoke: init → verify → tamper check → chat (script
 
 ## CLI and layout
 
-`xiaomai init | verify | status | chat | evolve [--dry-run] [--session ID] [--rollback SNAPSHOT] | serve`
+`xiaomai init | verify | status | chat | evolve [--dry-run] [--session ID] [--rollback SNAPSHOT] | prune [--keep N] | serve`
 
 Instance directory (default `~/.xiaomai`):
 
@@ -72,6 +72,9 @@ skills/          <name>/SKILL.md (TOML front matter)
 sessions/        JSONL transcripts
 evolution/       ledger.jsonl (hash chain) · state.json · snapshots/
 ```
+
+Snapshots are pruned automatically to the latest `snapshot_keep` (default 20, set in
+`config.toml [evolution]`); `xiaomai prune --keep N` prunes manually.
 
 Channels: Feishu custom app + bot → subscribe `im.message.receive_v1` → `https://<host>/webhooks/feishu`.
 WeChat Official Account → server URL `https://<host>/webhooks/wechat`, plaintext/compatible mode

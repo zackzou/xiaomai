@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from tests.helpers import FakeHttp, json_response
 from xiaomai.config import LLMConfig
 from xiaomai.errors import ConfigError, HttpRequestError, LLMError
-from xiaomai.http import HttpResponse
+from xiaomai.http import HttpClient, HttpResponse
 from xiaomai.llm import OpenAICompatLLM
 
 API_KEY = "xm-test-key-not-a-real-secret"
@@ -176,6 +178,72 @@ class LLMTest(unittest.TestCase):
             llm_config(), http=FakeHttp(lambda call: json_response({}))
         )
         self.assertIsInstance(llm, OpenAICompatLLM)
+
+
+class _QuietHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+class HttpClientSecurityTest(unittest.TestCase):
+    def _start(self, handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def test_redirect_is_rejected_without_forwarding_authorization(self) -> None:
+        seen: list[str | None] = []
+
+        class Target(_QuietHandler):
+            def do_GET(self) -> None:
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        target = self._start(Target)
+        target_url = f"http://127.0.0.1:{target.server_port}/target"
+
+        class Redirect(_QuietHandler):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", target_url)
+                self.end_headers()
+
+        redirect = self._start(Redirect)
+        try:
+            url = f"http://127.0.0.1:{redirect.server_port}/start"
+            with self.assertRaisesRegex(HttpRequestError, "重定向"):
+                HttpClient().request("GET", url, headers={"Authorization": "Bearer secret"})
+            self.assertEqual(seen, [])
+        finally:
+            redirect.shutdown()
+            redirect.server_close()
+            target.shutdown()
+            target.server_close()
+
+    def test_response_body_size_is_bounded(self) -> None:
+        class Big(_QuietHandler):
+            def do_GET(self) -> None:
+                body = b"x" * 2048
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self._start(Big)
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/big"
+            with self.assertRaisesRegex(HttpRequestError, "过大"):
+                HttpClient(max_response_bytes=1024).request("GET", url)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_invalid_response_limit_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            HttpClient(max_response_bytes=0)
 
 
 if __name__ == "__main__":

@@ -153,6 +153,25 @@ class CliTest(unittest.TestCase):
         finally:
             runtime.close()
 
+    def test_prune_command_keeps_requested_count(self) -> None:
+        self._init()
+        runtime = open_runtime(self.home, llm=FakeLLM([]))
+        try:
+            for _ in range(3):
+                runtime.evolution.create_snapshot()
+            with mock.patch("xiaomai.cli.Runtime.open", return_value=runtime):
+                code, out, _ = run_cli("--home", self.home, "prune", "--keep", "1")
+            self.assertEqual(code, 0)
+            self.assertIn("删除 2 份，保留 1 份", out)
+            snapshots = list((Path(self.home) / "evolution" / "snapshots").glob("*.json"))
+            self.assertEqual(len(snapshots), 1)
+            with mock.patch("xiaomai.cli.Runtime.open", return_value=runtime):
+                code, _, err = run_cli("--home", self.home, "prune", "--keep", "0")
+            self.assertEqual(code, 1)
+            self.assertIn("快照保留数量", err)
+        finally:
+            runtime.close()
+
     def test_evolve_reports_rejections(self) -> None:
         self._init()
         proposal = json.dumps(

@@ -240,6 +240,14 @@ class EvolutionEngine:
         with self._lock:
             self._delete_snapshot(snapshot_id)
 
+    def prune_snapshots(self, keep: int | None = None) -> list[str]:
+        """Delete oldest snapshots beyond ``keep``; return removed snapshot IDs."""
+        limit = self.config.evolution.snapshot_keep if keep is None else keep
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValidationError("快照保留数量必须是 ≥ 1 的整数")
+        with self._lock:
+            return self._prune_snapshots(limit)
+
     def _create_snapshot(self) -> str:
         snapshot_id = f"{utc_now_compact()}-{secrets.token_hex(2)}"
         payload = {
@@ -252,7 +260,30 @@ class EvolutionEngine:
             self.paths.snapshots_dir / f"{snapshot_id}.json",
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         )
+        self._prune_snapshots(self.config.evolution.snapshot_keep, preserve=snapshot_id)
         return snapshot_id
+
+    def _prune_snapshots(self, keep: int, *, preserve: str | None = None) -> list[str]:
+        directory = self.paths.snapshots_dir
+        if not directory.is_dir():
+            return []
+        try:
+            paths = sorted(
+                directory.glob("*.json"),
+                key=lambda path: (path.stat().st_mtime_ns, path.name),
+            )
+        except OSError:
+            return []
+        remove_count = max(0, len(paths) - keep)
+        removed: list[str] = []
+        for path in paths:
+            if len(removed) >= remove_count:
+                break
+            if preserve is not None and path.stem == preserve:
+                continue
+            self._delete_snapshot(path.stem)
+            removed.append(path.stem)
+        return removed
 
     def _delete_snapshot(self, snapshot_id: str) -> None:
         path = self.paths.snapshots_dir / f"{snapshot_id}.json"
@@ -326,6 +357,7 @@ class EvolutionEngine:
                 ],
                 temperature=0.2,
                 max_tokens=max(self.config.llm.max_tokens, 3000),
+                json_mode=True,
             )
         except LLMError as exc:
             return EvolutionReport(

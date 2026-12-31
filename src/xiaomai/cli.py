@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .domain import init_instance, read_lock, verify_instance
 from .errors import XiaomaiError
-from .evolution import EvolutionReport, preview_text
+from .evolution import EvolutionReport, preview_text, snapshot_ids
 from .ledger import Ledger
 from .paths import InstancePaths
 from .runtime import Runtime
@@ -51,6 +51,15 @@ def build_parser() -> argparse.ArgumentParser:
     evolve_parser.add_argument("--dry-run", action="store_true", help="只校验并报告，不写入")
     evolve_parser.add_argument("--rollback", metavar="SNAPSHOT_ID", help="回滚到指定快照")
     evolve_parser.set_defaults(func=_cmd_evolve)
+
+    prune_parser = sub.add_parser("prune", help="清理旧快照，只保留最近 N 份")
+    prune_parser.add_argument(
+        "--keep",
+        type=int,
+        default=None,
+        help="保留最近 N 份快照（默认读取 config.toml 的 snapshot_keep）",
+    )
+    prune_parser.set_defaults(func=_cmd_prune)
 
     serve_parser = sub.add_parser("serve", help="启动飞书/微信 webhook 服务")
     serve_parser.set_defaults(func=_cmd_serve)
@@ -152,6 +161,19 @@ def _cmd_evolve(args: argparse.Namespace, home: Path) -> int:
     finally:
         runtime.close()
     return _print_report(report, dry_run=args.dry_run)
+
+
+def _cmd_prune(args: argparse.Namespace, home: Path) -> int:
+    runtime = Runtime.open(home)
+    try:
+        removed = runtime.prune_snapshots(args.keep)
+        remaining = len(snapshot_ids(runtime.paths.snapshots_dir))
+    finally:
+        runtime.close()
+    print(f"快照清理完成：删除 {len(removed)} 份，保留 {remaining} 份")
+    if removed:
+        print("已删除：" + "、".join(removed))
+    return 0
 
 
 def _cmd_serve(args: argparse.Namespace, home: Path) -> int:

@@ -113,6 +113,17 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(self.store.search("   "), [])
         self.assertEqual(self.store.search("完全无关词汇"), [])
 
+    def test_pinned_entry_is_ranked_and_rendered(self) -> None:
+        plain = self._add(text="ALD 前驱体优先看蒸气压", confidence=1.0)
+        pinned = self._add(text="ALD 前驱体优先看蒸气压", confidence=0.6, pinned=True)
+        results = self.store.search("ALD 前驱体", limit=5)
+        self.assertEqual([item.id for item in results[:2]], [pinned.id, plain.id])
+        markdown = self.store.render_markdown()
+        self.assertIn("置顶", markdown)
+        self.assertIn("; pinned)", self.store.render_for_prompt())
+        updated = self.store.replace(pinned.id, confidence=0.7)
+        self.assertTrue(updated.pinned)
+
     def test_export_import_roundtrip(self) -> None:
         entry = self._add()
         state = self.store.export_state()

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 
-from tests.helpers import FakeLLM, make_instance, open_runtime
+from tests.helpers import FakeLLM, make_instance, open_runtime, rewrite_config
 from xiaomai.errors import LLMError, ValidationError
-from xiaomai.evolution import ProposalError, parse_proposal
+from xiaomai.evolution import ProposalError, parse_proposal, snapshot_ids
 from xiaomai.ledger import Ledger
 from xiaomai.llm import LLMResponse
 from xiaomai.paths import InstancePaths
@@ -156,6 +157,34 @@ class EvolutionTest(unittest.TestCase):
             second = runtime.evolve()
             self.assertEqual(second.status, "empty")
             self.assertEqual(len(fake.calls), 2)
+            self.assertTrue(fake.calls[1]["json_mode"])
+        finally:
+            runtime.close()
+
+    def test_snapshot_retention_and_prune(self) -> None:
+        rewrite_config(self.home, {"snapshot_keep = 20": "snapshot_keep = 2"})
+        runtime = open_runtime(self.home, llm=FakeLLM([]))
+        try:
+            ids = [runtime.evolution.create_snapshot() for _ in range(3)]
+            remaining = snapshot_ids(self.paths.snapshots_dir)
+            self.assertEqual(len(remaining), 2)
+            self.assertIn(ids[-1], remaining)
+            self.assertNotIn(ids[0], remaining)
+            with self.assertRaisesRegex(ValidationError, "快照保留数量"):
+                runtime.evolution.prune_snapshots(0)
+        finally:
+            runtime.close()
+
+    def test_prune_snapshots_removes_oldest(self) -> None:
+        runtime = open_runtime(self.home, llm=FakeLLM([]))
+        try:
+            ids = [runtime.evolution.create_snapshot() for _ in range(3)]
+            for index, snapshot_id in enumerate(ids):
+                path = self.paths.snapshots_dir / f"{snapshot_id}.json"
+                os.utime(path, (1_700_000_000 + index, 1_700_000_000 + index))
+            removed = runtime.prune_snapshots(2)
+            self.assertEqual(removed, [ids[0]])
+            self.assertEqual(snapshot_ids(self.paths.snapshots_dir), sorted(ids[1:]))
         finally:
             runtime.close()
 

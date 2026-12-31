@@ -92,11 +92,12 @@ flowchart LR
 | `agent.py` | 组装提示词、驱动工具调用循环、读写会话 | 不直接访问网络（除经 LLM 接口） |
 | `tools.py` | 工具注册与内置工具 `recall` / `skill_view` / `remember` | 不暴露任何修改领域或配置的工具 |
 | `llm.py` | OpenAI 兼容 Chat Completions 请求与响应解析 | 不保存密钥，密钥只从环境变量读 |
+| `http.py` | 标准库 HTTP 客户端：拒绝 3xx 重定向（防请求头外泄）、响应体上限 4 MiB | 不保存业务凭据 |
 | `channels/feishu.py` | 飞书事件订阅：验签/挑战、事件解析、去重、后台处理、回复消息 | 不处理飞书以外的协议 |
 | `channels/wechat.py` | 微信公众号：签名与时间窗校验、MsgId 去重、XML 解析与被动回复、超时转客服消息 | 不接个人微信非官方协议 |
 | `server.py` | 标准库 HTTP 服务：路由 `/webhooks/*` 与 `/health` | 不做 TLS 终止（交给反向代理/隧道） |
 | `runtime.py` | 组装依赖、消息入口、自动进化调度、状态汇总 | 不实现具体渠道协议 |
-| `cli.py` | `init / verify / status / chat / evolve / serve` 六个命令 | 不隐藏错误码 |
+| `cli.py` | `init / verify / status / chat / evolve / prune / serve` 七个命令 | 不隐藏错误码 |
 
 ## 4. 核心概念
 
@@ -228,8 +229,8 @@ flowchart TD
 |---|---|---|
 | 提示注入要求换领域/泄露系统提示 | 系统提示词硬约束 + 写入面全部过门禁；输出侧无工具可改领域 | `prompts.py`、`validator.py` |
 | 记忆/技能被污染 | 相关性阈值、长度上限、去重、密钥与自修改扫描、账本可追溯、快照可回滚 | `validator.py`、`evolution.py` |
-| 模型密钥泄露 | 只从环境变量读取；配置文件只存变量名；日志不打印请求头 | `config.py`、`llm.py` |
-| webhook 伪造/重放 | 飞书：验证 token + 可选签名 + 时间窗（±300 s）+ event_id 去重；微信：sha1 签名 + 时间窗（±300 s）+ MsgId 去重（均为有界内存 LRU） | `channels/*` |
+| 模型密钥泄露 | 只从环境变量读取；配置文件只存变量名；日志不打印请求头；HTTP 客户端拒绝重定向（防 Authorization 被转发）并限制响应体大小 | `config.py`、`llm.py`、`http.py` |
+| webhook 伪造/重放 | 飞书：验证 token +（配置 `encrypt_key` 时）签名与时间窗（±300 s）+ event_id 去重（上限 2048）；微信：sha1 签名 + 时间窗（±300 s）+ MsgId 去重（上限 2048） | `channels/*` |
 | 明文传输/公网暴露 | 服务默认只监听 `127.0.0.1`；公网访问经反向代理/隧道提供 HTTPS；飞书签名可选加密事件（需 `cryptography` 可选依赖） | `server.py`、`docs/deployment.md` |
 | 微信加密模式 | v0.1 只支持明文/兼容模式；检测到 `encrypt_type=aes` 明确拒绝 | `channels/wechat.py` |
 | 本地磁盘被篡改 | HMAC + 哈希链提供可发现性 | `domain.py`、`ledger.py` |

@@ -192,7 +192,7 @@ class MemoryStore:
             if score > 0:
                 weighted = score * (0.5 + 0.5 * entry.confidence)
                 scored.append((weighted, entry.updated_at, entry))
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        scored.sort(key=lambda item: (item[2].pinned, item[0], item[1]), reverse=True)
         return [item[2] for item in scored[:limit]]
 
     def render_markdown(self) -> str:
@@ -213,7 +213,8 @@ class MemoryStore:
                 continue
             lines.extend([f"## {kind}", ""])
             for entry in group:
-                lines.append(f"- **{entry.id}** {entry.text}")
+                pin = " · 置顶" if entry.pinned else ""
+                lines.append(f"- **{entry.id}**{pin} {entry.text}")
                 lines.append(
                     "  - tags: "
                     f"{', '.join(entry.tags)} · confidence: {entry.confidence:g}"
@@ -230,8 +231,9 @@ class MemoryStore:
         lines = []
         for entry in entries:
             tags = ", ".join(entry.tags)
+            pin = "; pinned" if entry.pinned else ""
             lines.append(
-                f"- [{entry.id}] ({entry.kind}; tags: {tags}; conf: {entry.confidence:g}) "
+                f"- [{entry.id}] ({entry.kind}; tags: {tags}; conf: {entry.confidence:g}{pin}) "
                 f"{entry.text}"
             )
         return "\n".join(lines)

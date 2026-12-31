@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import EXAMPLE_DOMAIN, make_instance
 from xiaomai.domain import init_instance, parse_genome, verify_instance
@@ -108,6 +109,36 @@ class DomainTest(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 init_instance(Path(tmp) / "inst", Path(tmp) / "nope.toml")
             self.assertFalse((Path(tmp) / "inst" / "lock.json").exists())
+
+    def test_init_failure_cleans_up_fresh_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "inst"
+            with (
+                mock.patch.object(SkillStore, "create", side_effect=RuntimeError("boom")),
+                self.assertRaises(RuntimeError),
+            ):
+                init_instance(home, EXAMPLE_DOMAIN)
+            self.assertFalse(home.exists())
+            init_instance(home, EXAMPLE_DOMAIN)
+            self.assertTrue((home / "lock.json").is_file())
+
+    def test_init_failure_preserves_preexisting_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "inst"
+            home.mkdir()
+            keep = home / "keep.txt"
+            keep.write_text("keep", encoding="utf-8")
+            with (
+                mock.patch.object(SkillStore, "create", side_effect=RuntimeError("boom")),
+                self.assertRaises(RuntimeError),
+            ):
+                init_instance(home, EXAMPLE_DOMAIN)
+            self.assertEqual(keep.read_text(encoding="utf-8"), "keep")
+            self.assertFalse((home / "domain.toml").exists())
+            self.assertFalse((home / "lock.json").exists())
+            init_instance(home, EXAMPLE_DOMAIN)
+            self.assertTrue((home / "lock.json").is_file())
+            self.assertEqual(keep.read_text(encoding="utf-8"), "keep")
 
     def test_modified_genome_bytes_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

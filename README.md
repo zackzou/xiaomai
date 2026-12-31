@@ -80,7 +80,7 @@ sessions/        会话 JSONL
 evolution/       ledger.jsonl（哈希链）· state.json · snapshots/
 ```
 
-CLI 共六个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry-run`、`--session`、`--rollback`）/ `serve`。
+CLI 共七个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry-run`、`--session`、`--rollback`）/ `prune`（`--keep N`）/ `serve`。
 
 ### 渠道
 
@@ -93,7 +93,7 @@ CLI 共六个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry-
 1. 触发：`xiaomai evolve`，或 `config.toml` 里 `[evolution] auto = true` 时每积累 `every_turns` 条待处理消息自动在后台跑一次。
 2. 模型读取「领域宪章 + 现有记忆 + 技能索引 + 新增对话」，只输出 JSON 提案（记忆 add/replace/remove、技能 create/update）。
 3. 确定性校验器逐条裁决：相关性打分（领域标签 0.5 + 关键词每个 0.25，上限 1.0，默认阈值 0.5）、结构/字数/容量、凭据与自修改扫描、归一化去重。
-4. 应用前打快照；接受与拒绝都进账本（分数、理由、会话、时间）；成功后推进水位，失败不推进。
+4. 应用前打快照；接受与拒绝都进账本（分数、理由、会话、时间）；成功后推进水位，失败不推进。快照默认只保留最近 20 份（`config.toml [evolution] snapshot_keep`），也可用 `xiaomai prune --keep N` 手动清理。
 5. 不满意就 `xiaomai evolve --rollback <snapshot-id>` 整体回退。
 
 细则、提案 schema、失败模式见 [docs/evolution.md](docs/evolution.md)。
@@ -102,7 +102,7 @@ CLI 共六个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry-
 
 ```
 src/xiaomai/
-├── cli.py          # init / verify / status / chat / evolve / serve
+├── cli.py          # init / verify / status / chat / evolve / prune / serve
 ├── config.py       # config.toml、环境变量读取、InstancePaths
 ├── domain.py       # 领域宪章解析、加锁、校验
 ├── memory.py       # 记忆存储、预算、召回、渲染

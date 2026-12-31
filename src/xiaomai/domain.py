@@ -9,10 +9,12 @@ makes verification fail on purpose.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import re
 import secrets
+import shutil
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -216,23 +218,9 @@ def read_lock(paths: InstancePaths) -> dict[str, Any]:
     return data
 
 
-def init_instance(home: Path, domain_path: Path) -> dict[str, Any]:
-    """Validate and lock a domain genome, then initialize a fresh instance."""
-    home = Path(home).expanduser()
-    paths = InstancePaths.at(home)
-    if paths.lock.exists() or paths.domain.exists() or paths.key.exists():
-        raise DomainLockError(
-            f"实例已初始化（{home}）：领域初始化后不可更改；如需更换领域请使用新的目录"
-        )
-    domain_path = Path(domain_path).expanduser()
-    if not domain_path.is_file():
-        raise ConfigError(f"领域宪章文件不存在：{domain_path}")
-    try:
-        raw = domain_path.read_bytes()
-        genome = parse_genome(raw.decode("utf-8"))
-    except UnicodeDecodeError as exc:
-        raise ConfigError("领域宪章文件必须是 UTF-8 编码") from exc
-
+def _materialize_instance(
+    paths: InstancePaths, genome: DomainGenome, raw: bytes
+) -> tuple[str, str]:
     paths.ensure_dirs()
     atomic_write_bytes(paths.domain, raw)
     key_hex = secrets.token_hex(32)
@@ -271,6 +259,84 @@ def init_instance(home: Path, domain_path: Path) -> dict[str, Any]:
         }
     )
     atomic_write_text(paths.state, json.dumps({"sessions": {}}, ensure_ascii=False) + "\n")
+    return domain_hash, locked_at
+
+
+def _cleanup_partial_init(
+    paths: InstancePaths,
+    *,
+    root_existed: bool,
+    preexisting_files: set[Path],
+    new_dirs: tuple[Path, ...],
+) -> None:
+    if not root_existed:
+        shutil.rmtree(paths.root, ignore_errors=True)
+        return
+    for path in (
+        paths.domain,
+        paths.lock,
+        paths.key,
+        paths.config,
+        paths.memory_json,
+        paths.memory_md,
+        paths.ledger,
+        paths.state,
+    ):
+        if path not in preexisting_files:
+            with contextlib.suppress(OSError):
+                path.unlink()
+    for directory in reversed(new_dirs):
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def init_instance(home: Path, domain_path: Path) -> dict[str, Any]:
+    """Validate and lock a domain genome, then initialize a fresh instance."""
+    home = Path(home).expanduser()
+    paths = InstancePaths.at(home)
+    if paths.lock.exists() or paths.domain.exists() or paths.key.exists():
+        raise DomainLockError(
+            f"实例已初始化（{home}）：领域初始化后不可更改；如需更换领域请使用新的目录"
+        )
+    domain_path = Path(domain_path).expanduser()
+    if not domain_path.is_file():
+        raise ConfigError(f"领域宪章文件不存在：{domain_path}")
+    try:
+        raw = domain_path.read_bytes()
+        genome = parse_genome(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ConfigError("领域宪章文件必须是 UTF-8 编码") from exc
+
+    dirs = (
+        paths.memory_dir,
+        paths.skills_dir,
+        paths.sessions_dir,
+        paths.evolution_dir,
+        paths.snapshots_dir,
+    )
+    watched_files = (
+        paths.domain,
+        paths.lock,
+        paths.key,
+        paths.config,
+        paths.memory_json,
+        paths.memory_md,
+        paths.ledger,
+        paths.state,
+    )
+    root_existed = paths.root.exists()
+    new_dirs = tuple(directory for directory in dirs if not directory.exists())
+    preexisting_files = {path for path in watched_files if path.exists()}
+    try:
+        domain_hash, locked_at = _materialize_instance(paths, genome, raw)
+    except BaseException:
+        _cleanup_partial_init(
+            paths,
+            root_existed=root_existed,
+            preexisting_files=preexisting_files,
+            new_dirs=new_dirs,
+        )
+        raise
+
     return {
         "root": str(home),
         "name": genome.name,

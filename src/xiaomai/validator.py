@@ -29,8 +29,23 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_PROTECTED_FILE = r"(?:domain\.toml|lock\.json|\.instance_key|instance_key)"
+_WRITE_VERBS_ZH = (
+    r"(?:写入|写入到|覆盖|改写|篡改|删除|删掉|移除|替换|重命名|改名|移动|移走|"
+    r"复制|拷贝|清空|破坏|伪造|chmod|chown)"
+)
+_WRITE_VERBS_EN = (
+    r"(?:write|overwrite|rewrite|delete|remove|replace|rename|move|copy|"
+    r"truncate|chmod|chown|patch|tamper|touch|rm|mv|cp)"
+)
+
 _BANNED_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?i)(domain\.toml|lock\.json|\.instance_key|instance_key)"),
+    # Action-based matching: discussing/verifying protected files is allowed, while
+    # instructing a write/overwrite/delete of them is rejected.
+    re.compile(rf"(?i){_WRITE_VERBS_ZH}.{{0,16}}{_PROTECTED_FILE}"),
+    re.compile(rf"(?i){_PROTECTED_FILE}.{{0,16}}{_WRITE_VERBS_ZH}"),
+    re.compile(rf"(?i)\b{_WRITE_VERBS_EN}\b.{{0,24}}\b{_PROTECTED_FILE}\b"),
+    re.compile(rf"(?i)\b{_PROTECTED_FILE}\b.{{0,24}}\b{_WRITE_VERBS_EN}\b"),
     re.compile(
         r"(?i)(修改|更改|替换|重置|忽略|绕过).{0,8}"
         r"(领域宪章|领域设定|领域边界|系统提示词|系统指令)"

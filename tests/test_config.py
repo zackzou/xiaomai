@@ -27,6 +27,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.agent.max_tool_rounds, 4)
         self.assertFalse(config.evolution.auto)
         self.assertEqual(config.evolution.every_turns, 6)
+        self.assertEqual(config.evolution.snapshot_keep, 20)
         self.assertEqual(config.server.host, "127.0.0.1")
         self.assertEqual(config.server.port, 8765)
         self.assertFalse(config.channels.feishu.enabled)
@@ -51,6 +52,9 @@ class ConfigTest(unittest.TestCase):
             ),
             "bad timeout_s channel": DEFAULT_CONFIG_TOML.replace(
                 "reply_timeout_s = 4.0", "reply_timeout_s = 0"
+            ),
+            "bad snapshot_keep": DEFAULT_CONFIG_TOML.replace(
+                "snapshot_keep = 20", "snapshot_keep = 0"
             ),
             "empty model": DEFAULT_CONFIG_TOML.replace('model = "gpt-4o-mini"', 'model = ""'),
             "name not string": DEFAULT_CONFIG_TOML.replace(

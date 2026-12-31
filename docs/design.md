@@ -71,6 +71,7 @@ max_tool_rounds = 4
 auto = false
 every_turns = 6                  # 待处理消息数达到该值自动触发（消息条数，非轮数）
 max_transcript_messages = 60
+snapshot_keep = 20               # 自动保留最近 N 份快照，更旧的自动删除
 
 [server]
 host = "127.0.0.1"
@@ -122,7 +123,7 @@ reply_timeout_s = 4.0
 - `id = "M-" + uuid4().hex[:8]`；`kind ∈ fact | preference | lesson`；`tags` 小写去重且非空；`confidence ∈ [0, 1]`。
 - 预算：`sum(len(e.text))` ≤ `memory_budget_chars`，在 `add` / `replace` 时检查，超限抛 `ValidationError`。
 - `memory/MEMORY.md` 由 `render_markdown()` 在每次写操作后重写，只读展示用途。
-- 召回 `search(query, limit)`：查询切分为 ASCII 词与中文二元组；命中 tag 计 2 分，命中正文按出现计 1 分，乘 `(0.5 + 0.5 × confidence)`，按分数降序、时间倒序取前 `limit`。
+- 召回 `search(query, limit)`：查询切分为 ASCII 词与中文二元组；命中 tag 计 2 分，命中正文按出现计 1 分，乘 `(0.5 + 0.5 × confidence)`；`pinned` 条目优先，再按分数降序、时间倒序取前 `limit`。`pinned` 条目在 `MEMORY.md` 标「置顶」、在提示词里标 `pinned`。
 
 ### 2.5 技能
 
@@ -174,6 +175,8 @@ init_instance(home: Path, domain_path: Path) -> dict    # 加锁并初始化全�
 verify_instance(home: Path) -> DomainGenome             # 哈希 + HMAC + 账本，失败抛 DomainLockError
 read_lock(paths: InstancePaths) -> dict
 ```
+
+`init_instance` 中途失败会清理本次写入：新目录整体删除；已存在目录只删除本次新增的文件与新建子目录，保留原有文件，清理后可直接重跑 `init`。
 
 ### 3.2 `config.py` / `paths.py`
 
@@ -236,9 +239,10 @@ class EvolutionEngine:
     has_pending(session_id: str) -> bool
 ```
 
-- 解析 LLM 输出：去掉 ``` 围栏，取第一个 `{` 到最后一个 `}`，`json.loads`；`memory`/`skills` 必须存在且为列表，条目不合法则整批判非法（`invalid_shape`）；`memory`/`skills` 可为空数组。
+- 解析 LLM 输出：去掉 ``` 围栏，取第一个 `{` 到最后一个 `}`，`json.loads`；`memory`/`skills` 必须存在且为列表，条目不合法则整批判非法（`invalid_shape`）；`memory`/`skills` 可为空数组。调用模型时显式传 `json_mode=True`。
 - 提案中的 `confidence` 默认 0.7，越界在 Validator 拒绝；`tags`/`domain_tags` 非列表则视为空表。
 - 快照 ID：`<UTC 紧凑时间>-<4 位随机十六进制>`，如 `20261230T160000Z-a1b2`。
+- 快照保留：每次创建快照后按 `[evolution] snapshot_keep`（默认 20）自动删除更旧的快照；也可用 `xiaomai prune --keep N` 手动清理。
 
 ### 3.6 `agent.py` / `tools.py` / `llm.py`
 
@@ -306,10 +310,13 @@ class WebhookChannel(ABC):
 ```python
 @dataclass class HttpResponse: status: int; headers: dict[str,str]; body: bytes; json() -> object; text() -> str
 class HttpClient:
+    def __init__(user_agent=None, *, max_response_bytes=4 * 1024 * 1024)
     def request(method, url, *, headers=None, json_body=None, data=None, timeout=30) -> HttpResponse
 ```
 
 - `urllib.request` 实现；HTTP 4xx/5xx 不抛异常而是返回 `HttpResponse`（由调用方判断）；连接失败/超时抛 `HttpRequestError`。
+- 不跟随 3xx 重定向：遇到重定向直接抛 `HttpRequestError`，避免 `Authorization` 等敏感请求头被转发到其他主机。
+- 响应体上限 4 MiB（`HttpClient(max_response_bytes=...)` 可调），超限抛 `HttpRequestError`，不会无限读入内存。
 - 默认头 `User-Agent: xiaomai/<version>`；`json_body` 自动 `Content-Type: application/json; charset=utf-8`。测试用 `FakeHttp` 实现同一 `request` 方法注入。
 
 ### 3.10 `runtime.py` / `server.py`
@@ -355,11 +362,12 @@ class WebhookServer:
 
 | 命令 | 参数 | 行为 |
 |---|---|---|
-| `init` | `--domain FILE` | 校验并锁定领域，创建目录、配置、记忆/技能存储、创世技能、创世账本；输出路径与指纹前 16 位 |
+| `init` | `--domain FILE` | 校验并锁定领域，创建目录、配置、记忆/技能存储、创世技能、创世账本；输出路径与完整指纹 |
 | `verify` | — | 校验领域锁与账本链；输出领域名、完整指纹、账本条数；失败退出 1 |
 | `status` | — | 只读汇总：领域、记忆条数/字数/预算、技能数与名称、会话数、账本头哈希、模型、渠道开关 |
 | `chat` | `TEXT...`、`--session ID` | 单次对话，打印回复；默认会话 `cli:local` |
 | `evolve` | `--session ID`、`--dry-run`、`--rollback SNAPSHOT_ID` | 运行一轮进化或回滚；打印逐条接受/拒绝与快照 ID |
+| `prune` | `--keep N` | 清理旧快照，只保留最近 N 份（默认读取 `config.toml [evolution] snapshot_keep`）；打印删除数与剩余数 |
 | `serve` | — | 前台启动 webhook 服务；打印监听地址；`Ctrl-C` 正常退出 |
 
 退出码：0 成功；1 业务/校验失败；2 参数错误（argparse 默认）；130 键盘中断。
@@ -383,7 +391,8 @@ class WebhookServer:
 | 校验器 | `test_validator.py` | 打分公式、阈值、长度/标签/置信度、密钥扫描、自修改扫描、去重 |
 | 进化 | `test_evolution.py` | 混合提案（合法 + 越界 + 密钥 + 重复 + 改领域）逐条裁决；水位推进与跳过；dry-run 零副作用；坏 JSON；预算拒绝；快照回滚 |
 | 代理 | `test_agent.py` | 提示词含宪章/记忆/技能；工具调用循环；`remember` 通过（带快照、可按快照回滚）与拒绝；工具轮次上限；历史裁剪与会话落盘；状态锁共享 |
-| LLM/HTTP | `test_llm.py` | 请求头/体字段、工具 schema、响应解析、非 2xx 转 `LLMError`、缺密钥报 `ConfigError` |
+| LLM/HTTP | `test_llm.py` | 请求头/体字段、工具 schema、响应解析、非 2xx 转 `LLMError`、缺密钥报 `ConfigError`；真实本地服务器验证拒绝重定向（不转发 Authorization）与响应体大小上限 |
+| 提示词/工具函数 | `test_prompts.py`、`test_util.py` | 提示词包含领域宪章/记忆/技能/渠道与进化约束；时间、哈希、规范 JSON、原子写入、标签/分词/截断 |
 | 渠道 | `test_feishu.py`、`test_wechat.py` | 挑战、token/签名校验、时间窗过期拒绝、加密事件（有 `cryptography` 时）、事件解析与去重、回复 API 调用；微信签名、echostr、MsgId 重复只分发一次、XML 往返、超时转客服消息 |
 | 服务与端到端 | `test_server.py`、`test_e2e.py` | `/health`、404/405/413；真实 socket 起服务，模拟微信与飞书回调走完「回消息 → 自动/手动进化 → 记忆增长 → verify 通过」 |
 

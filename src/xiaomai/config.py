@@ -37,6 +37,7 @@ max_tool_rounds = 4
 auto = false
 every_turns = 6
 max_transcript_messages = 60
+snapshot_keep = 20
 
 [server]
 host = "127.0.0.1"
@@ -169,6 +170,7 @@ class EvolveConfig:
     auto: bool = False
     every_turns: int = 6
     max_transcript_messages: int = 60
+    snapshot_keep: int = 20
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EvolveConfig:
@@ -179,6 +181,7 @@ class EvolveConfig:
             max_transcript_messages=_get_int(
                 data, "max_transcript_messages", 60, full, minimum=1
             ),
+            snapshot_keep=_get_int(data, "snapshot_keep", 20, full, minimum=1),
         )
 
 
