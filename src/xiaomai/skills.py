@@ -8,6 +8,7 @@ and safety scans live in ``Validator`` (which the write paths call first).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import threading
@@ -17,10 +18,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .errors import StoreError, ValidationError
+from .usage import UsageStat, UsageTracker
 from .util import atomic_write_text, normalize_tags, tokenize, utc_now
 
 if TYPE_CHECKING:
     from .domain import DomainGenome
+
+logger = logging.getLogger("xiaomai.skills")
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 DESCRIPTION_MIN, DESCRIPTION_MAX = 8, 120
@@ -182,6 +186,7 @@ class SkillStore:
         self._dir = Path(skills_dir)
         self._genome = genome
         self._lock = lock if lock is not None else threading.RLock()
+        self._usage = UsageTracker(self._dir / ".usage.json", lock=self._lock)
 
     def initialize(self) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -309,6 +314,28 @@ class SkillStore:
             if not valid_skill_name(name) or not (self._dir / name).is_dir():
                 raise ValidationError(f"技能不存在：{name}")
             shutil.rmtree(self._dir / name)
+            self._prune_usage(self.list())
+
+    def record_hit(self, name: str) -> None:
+        """Increment the load counter for an existing skill."""
+        with self._lock:
+            if self.exists(name):
+                self._usage.record([name])
+
+    def usage(self) -> dict[str, UsageStat]:
+        """Return a copy of the skill load counters keyed by skill name."""
+        with self._lock:
+            return self._usage.all()
+
+    def usage_for(self, name: str) -> UsageStat:
+        with self._lock:
+            return self._usage.get(name)
+
+    def _prune_usage(self, skills: list[Skill]) -> None:
+        try:
+            self._usage.prune(skill.name for skill in skills)
+        except StoreError as exc:
+            logger.warning("技能使用统计清理失败：%s", exc)
 
     def search(self, query: str, limit: int = 5) -> list[Skill]:
         terms = tokenize(query)
@@ -357,3 +384,4 @@ class SkillStore:
                     shutil.rmtree(child)
             for skill in parsed:
                 self._write(skill)
+            self._prune_usage(parsed)

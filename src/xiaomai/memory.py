@@ -9,6 +9,7 @@ thread-safe.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import uuid
 from collections.abc import Iterable
@@ -17,7 +18,10 @@ from typing import Any
 
 from .errors import StoreError, ValidationError
 from .paths import InstancePaths
+from .usage import UsageStat, UsageTracker
 from .util import atomic_write_text, normalize_tags, tokenize, utc_now
+
+logger = logging.getLogger("xiaomai.memory")
 
 KINDS = ("fact", "preference", "lesson")
 
@@ -110,6 +114,7 @@ class MemoryStore:
         self._slug = slug
         self._lock = lock if lock is not None else threading.RLock()
         self._entries: list[MemoryEntry] | None = None
+        self._usage = UsageTracker(paths.memory_usage, lock=self._lock)
 
     # -- persistence ---------------------------------------------------------
 
@@ -194,6 +199,29 @@ class MemoryStore:
                 scored.append((weighted, entry.updated_at, entry))
         scored.sort(key=lambda item: (item[2].pinned, item[0], item[1]), reverse=True)
         return [item[2] for item in scored[:limit]]
+
+    def record_hits(self, entry_ids: Iterable[str]) -> None:
+        """Increment recall counters for existing entries; unknown IDs are ignored."""
+        with self._lock:
+            existing = {entry.id for entry in self._load()}
+            valid = [entry_id for entry_id in entry_ids if entry_id in existing]
+            if valid:
+                self._usage.record(valid)
+
+    def usage(self) -> dict[str, UsageStat]:
+        """Return a copy of the memory recall counters keyed by entry ID."""
+        with self._lock:
+            return self._usage.all()
+
+    def usage_for(self, entry_id: str) -> UsageStat:
+        with self._lock:
+            return self._usage.get(entry_id)
+
+    def _prune_usage(self, entries: Iterable[MemoryEntry]) -> None:
+        try:
+            self._usage.prune(entry.id for entry in entries)
+        except StoreError as exc:
+            logger.warning("记忆使用统计清理失败：%s", exc)
 
     def render_markdown(self) -> str:
         with self._lock:
@@ -320,6 +348,7 @@ class MemoryStore:
                 if entry.id == entry_id:
                     del entries[index]
                     self._save()
+                    self._prune_usage(entries)
                     return
             raise ValidationError(f"记忆条目不存在：{entry_id}")
 
@@ -342,3 +371,4 @@ class MemoryStore:
         with self._lock:
             self._entries = parsed
             self._save()
+            self._prune_usage(parsed)

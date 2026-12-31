@@ -1,0 +1,8 @@
+{"id":"charter-boundary","question":"这个领域的范围与工作原则是什么？","expected_skill":"domain-brief","tags":["charter"]}
+{"id":"ald-precursor","question":"ALD 前驱体选型要看哪些关键指标？","expected_memory_terms":["蒸气压","热稳定性"],"expected_answer_terms":["蒸气压","热稳定性"],"tags":["ALD","precursor"]}
+{"id":"ald-step-coverage","question":"ALD 相比 CVD 在台阶覆盖上的优势是什么？","expected_memory_terms":["台阶覆盖"],"expected_answer_terms":["台阶覆盖"],"tags":["ALD","process"]}
+{"id":"cmp-slurry","question":"CMP 抛光液的关键性能指标有哪些？","expected_memory_terms":["去除速率","缺陷"],"expected_answer_terms":["去除速率","缺陷"],"tags":["CMP","slurry"]}
+{"id":"photoresist-tradeoff","question":"光刻胶的分辨率与灵敏度如何权衡？","expected_memory_terms":["分辨率","灵敏度"],"expected_answer_terms":["分辨率","灵敏度"],"tags":["photoresist"]}
+{"id":"high-k-leakage","question":"高 k 栅介质为什么能降低栅极漏电？","expected_memory_terms":["高k","漏电"],"expected_answer_terms":["漏电"],"tags":["high-k","dielectric"]}
+{"id":"film-uniformity","question":"薄膜沉积的均匀性通常关注哪些指标？","expected_memory_terms":["均匀性","厚度"],"expected_answer_terms":["均匀性"],"tags":["thin-film"]}
+{"id":"etch-selectivity","question":"刻蚀工艺的选择比指的是什么？","expected_memory_terms":["选择比"],"expected_answer_terms":["选择比"],"tags":["etch"]}

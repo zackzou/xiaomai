@@ -97,6 +97,40 @@ class ServerTest(unittest.TestCase):
     def test_unknown_path(self) -> None:
         self.assertEqual(self._request("GET", "/nope")[0], 404)
 
+    def test_metrics_endpoint_exports_prometheus_text(self) -> None:
+        self.assertEqual(self._request("GET", "/health")[0], 200)
+        status, headers, body = self._request("GET", "/metrics")
+        self.assertEqual(status, 200)
+        self.assertIn("text/plain", headers.get("Content-Type", ""))
+        text = body.decode("utf-8")
+        for line in (
+            "xiaomai_up 1",
+            'xiaomai_info{domain="ic-materials"',
+            "xiaomai_memory_entries 0",
+            "xiaomai_skills_count 1",
+            "xiaomai_ledger_entries 1",
+            'xiaomai_webhook_requests_total{route="/health",status="200"} 1',
+        ):
+            self.assertIn(line, text)
+        self.assertNotIn("app_secret", text)
+        self.assertNotIn("Bearer", text)
+        self.assertEqual(self._request("POST", "/metrics", b"{}")[0], 405)
+
+        self.runtime.memory.add(
+            kind="fact",
+            text="ALD 前驱体选型要看蒸气压",
+            tags=["ALD", "前驱体"],
+            confidence=0.8,
+            source="test",
+        )
+        entry = self.runtime.memory.list()[0]
+        self.runtime.memory.record_hits([entry.id])
+        _, _, body = self._request("GET", "/metrics")
+        updated = body.decode("utf-8")
+        self.assertIn("xiaomai_memory_entries 1", updated)
+        self.assertIn("xiaomai_memory_hits_total 1", updated)
+        self.assertIn("xiaomai_memory_never_hit 0", updated)
+
     def test_webhook_routing_and_dispatcher(self) -> None:
         status, _, body = self._request(
             "POST",

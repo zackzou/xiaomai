@@ -19,8 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from xiaomai import __version__  # noqa: E402
+from xiaomai.backup import create_backup, restore_backup  # noqa: E402
 from xiaomai.domain import init_instance, verify_instance  # noqa: E402
 from xiaomai.errors import DomainLockError  # noqa: E402
+from xiaomai.evaluation import (  # noqa: E402
+    evaluate_runtime,
+    load_eval_set,
+    save_eval_report,
+)
 from xiaomai.ledger import Ledger  # noqa: E402
 from xiaomai.llm import LLMResponse  # noqa: E402
 from xiaomai.paths import InstancePaths  # noqa: E402
@@ -153,9 +159,53 @@ def main() -> int:
                 health = json.loads(response.read())
             check(health["status"] == "ok", "webhook server answers /health")
             check(health["domain"] == "ic-materials", "health reports the locked domain")
+            with urllib.request.urlopen(f"http://{host}:{port}/metrics", timeout=5) as response:
+                metrics = response.read().decode("utf-8")
+            check("xiaomai_up 1" in metrics, "metrics endpoint answers")
+            check("xiaomai_memory_entries 1" in metrics, "metrics exports memory count")
         finally:
             server.close()
         print("ok  server stopped and runtime closed")
+
+        eval_path = Path(tmp) / "eval.jsonl"
+        eval_path.write_text(
+            json.dumps(
+                {
+                    "id": "smoke-recall",
+                    "question": "ALD 前驱体选型",
+                    "expected_memory_terms": ["蒸气压"],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        eval_report = evaluate_runtime(runtime, load_eval_set(eval_path), set_path=eval_path)
+        check(
+            eval_report["metrics"]["memory_pass_rate"] == 1.0,
+            "eval harness measures memory recall",
+        )
+        saved_eval = save_eval_report(runtime.paths, eval_report)
+        check(saved_eval.is_file(), "eval report is saved")
+
+        archive = Path(tmp) / "smoke-backup.tar.gz"
+        backup_info = create_backup(home, archive)
+        check(
+            archive.is_file() and len(backup_info.archive_sha256) == 64,
+            "backup archive and checksum are created",
+        )
+        restored_home = Path(tmp) / "restored"
+        restore_info = restore_backup(archive, restored_home)
+        check(restore_info.checksum_verified, "backup checksum is verified on restore")
+        verify_instance(restored_home)
+        restored_runtime = Runtime.open(restored_home, llm=ScriptedLLM([]))
+        try:
+            check(
+                len(restored_runtime.memory.list()) == 1,
+                "restored instance keeps memory and verifies",
+            )
+        finally:
+            restored_runtime.close()
 
         runtime2 = Runtime.open(
             home, llm=ScriptedLLM([LLMResponse(content="unused")])

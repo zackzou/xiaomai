@@ -199,6 +199,7 @@ class MemoryStore:
     remove(id) -> None
     search(query, limit=5) -> list[MemoryEntry]
     render_markdown() -> str; render_for_prompt() -> str; total_chars() -> int
+    record_hits(entry_ids); usage() -> dict[str, UsageStat]; usage_for(id) -> UsageStat
     export_state() -> dict; import_state(state) -> None
 
 class SkillStore:
@@ -207,10 +208,11 @@ class SkillStore:
     create(skill) -> Skill; update(name, *, description, when_to_use, domain_tags, body) -> Skill
     delete(name) -> None
     index_for_prompt() -> str; search(query, limit=5) -> list[Skill]
+    record_hit(name); usage() -> dict[str, UsageStat]; usage_for(name) -> UsageStat
     export_state() -> list[dict]; import_state(skills) -> None
 ```
 
-两个 Store 都是线程安全的（可重入锁），写操作原子落盘。运行时 `Runtime` 给 `MemoryStore`、`SkillStore`、`SessionStore` 与 `EvolutionEngine` 注入同一把实例级 `RLock`，保证跨对象的快照→应用与 `remember` 不会交错。
+两个 Store 都是线程安全的（可重入锁），写操作原子落盘。运行时 `Runtime` 给 `MemoryStore`、`SkillStore`、`SessionStore` 与 `EvolutionEngine` 注入同一把实例级 `RLock`，保证跨对象的快照→应用与 `remember` 不会交错。`MemoryStore` 检索排序优先 `pinned`，其余按分数与更新时间；`recall`/`skill_view` 命中后分别写入 `memory/usage.json` 与 `skills/.usage.json`（`UsageTracker`，独立 sidecar，不改正文、不占 `memory_budget_chars`），删除条目/技能时自动剪掉对应统计。统计写入失败只记 warning，不影响工具返回。
 
 ### 3.4 `validator.py`
 
@@ -243,6 +245,8 @@ class EvolutionEngine:
 - 提案中的 `confidence` 默认 0.7，越界在 Validator 拒绝；`tags`/`domain_tags` 非列表则视为空表。
 - 快照 ID：`<UTC 紧凑时间>-<4 位随机十六进制>`，如 `20261230T160000Z-a1b2`。
 - 快照保留：每次创建快照后按 `[evolution] snapshot_keep`（默认 20）自动删除更旧的快照；也可用 `xiaomai prune --keep N` 手动清理。
+- 调用模型前构造只读容量报告 `capacity.build_capacity_report(...)`，以 `# 容量与使用统计` 段注入用户提示词（记忆/技能用量、从未命中数、低价值候选）；候选跳过 `pinned` 记忆与创世技能 `domain-brief`。
+- `skill.remove`：只需 `name` 与 `reason`；删除创世技能 `domain-brief` 直接拒绝（「创世技能 domain-brief 不可删除」），删除不存在的技能记 `skill.invalid`；账本 payload 为 `{name, reason}`，score 1.0。
 
 ### 3.6 `agent.py` / `tools.py` / `llm.py`
 
@@ -328,7 +332,8 @@ class Runtime:
     chat(text, session_id="cli:local") -> str                          # CLI 入口：异常向上抛
     evolve(session_id=None, dry_run=False) -> EvolutionReport
     rollback(snapshot_id) -> EvolutionReport
-    status() -> dict
+    capacity(limit=DEFAULT_CANDIDATE_LIMIT) -> dict   # 只读容量/命中/候选报告
+    status() -> dict                                  # 含记忆/技能命中、从未命中、容量压力
     wait_for_evolution(timeout=None) -> None
     close() -> None
 
@@ -339,9 +344,40 @@ class WebhookServer:
     close() -> None                 # 停服务、关渠道线程池、关 Runtime
 ```
 
-- 路由：`GET /health`（200 JSON：`status`、`version`、`domain`、`domain_hash` 前 12 位、`channels`、`uptime_s`）；`GET/POST /webhooks/feishu`；`GET/POST /webhooks/wechat`；其余 404 JSON；请求体上限 1 MiB，超限 413。
+- 路由：`GET /health`（200 JSON：`status`、`version`、`domain`、`domain_hash` 前 12 位、`channels`、`uptime_s`）；`GET /metrics`（Prometheus 文本，version 0.0.4；`xiaomai_up`、记忆/技能/账本计数、命中合计、从未命中、容量压力、按 route/status 计数的请求总数等，不含任何密钥）；`GET/POST /webhooks/feishu`；`GET/POST /webhooks/wechat`；其余 404 JSON；请求体上限 1 MiB，超限 413。
 - 渠道抛出的异常在 HTTP 层捕获，记日志，返回 500 `{"error":"internal error"}`，不返回堆栈。
 - `port = 0` 时由系统分配，`start()` 返回实际端口（测试用）。
+- `/metrics` 只允许 GET（其它方法 405）；渲染失败记 `logger.exception` 并返回 500；请求计数按 `(route_label, status)` 累计，未知路径归入 `other`，进程重启清零。
+
+### 3.11 `usage.py` / `capacity.py` / `evaluation.py` / `backup.py` / `metrics.py`
+
+```python
+@dataclass(frozen=True) class UsageStat: hits: int; last_hit_at: str
+class UsageTracker:  # 原子写入 JSON sidecar；record(keys) / all() / get(key) / prune(valid_keys)
+    __init__(path, *, lock=None)
+
+PRESSURE_THRESHOLD = 0.8; DEFAULT_CANDIDATE_LIMIT = 5
+build_capacity_report(*, memory, skills, memory_budget_chars, max_skills,
+                      limit=5, threshold=0.8) -> dict
+format_capacity_prompt(report) -> str; format_capacity_report(report) -> str  # 只读，不自动执行候选
+
+MAX_EVAL_CASES = 1000; METRIC_KEYS = (memory_recall, memory_pass_rate,
+    skill_hit_rate, skill_mrr, answer_pass_rate, overall_pass_rate)
+load_eval_set(path) -> list[EvalCase]          # JSONL，id 去重，至少一项预期字段
+evaluate_runtime(runtime, cases, *, top_k=5, with_answers=False, set_path=None) -> dict
+save_eval_report(paths, report, *, output=None) -> Path   # 默认 evolution/evals/eval-*.json
+load_eval_report(path) -> dict; compare_reports(current, baseline) -> dict
+
+MAX_RESTORE_BYTES = 1024 * 1024 * 1024
+create_backup(home, output=None) -> BackupInfo     # tar.gz + .sha256，输出不能在实例目录内
+restore_backup(archive, dest) -> RestoreInfo       # 校验和、路径穿越、临时解包 verify 后落到空/新目录
+
+render_prometheus(*, status, uptime_seconds, request_counts) -> str
+```
+
+- **评测**：默认只评确定性检索（记忆召回 / 技能命中），不调用模型、不写命中统计、不落会话、不写账本；`--answers` 才调用配置的 LLM（无工具、不落会话），检查 `expected_answer_terms` 与 `forbidden_answer_terms`。报告记录 `meta.model` 与 `meta.domain_hash`，指纹不同时对比仅作参考。
+- **容量**：记忆按 `len(text)` 与预算比、技能按数量与上限比，任一 ≥ 0.8 即 `pressure=true`；候选按命中次数升序取前 `limit` 个，跳过置顶记忆与 `domain-brief`，并给出「从未命中」/「仅命中 N 次」理由。候选只供提示词与 CLI 展示，不自动删除。
+- **备份**：打包前先 `verify_instance`；恢复时若同名 `.sha256` 存在则用 `hmac.compare_digest` 校验，拒绝绝对路径/`..`/链接成员，先解到临时目录并通过 `verify_instance` 后才移动到目标；目标必须不存在或为空。`.usage.json` 与 `evolution/evals/` 随实例一起打包。
 
 ## 4. 错误类型
 
@@ -355,6 +391,8 @@ class WebhookServer:
 | `LLMError` | LLM HTTP 非 2xx、超时、响应结构错误 | `chat` 退出码 1；`handle_message` 返回致歉 |
 | `HttpRequestError` | 通用 HTTP 连接失败 | 由调用方转为 `LLMError` / `ChannelError` |
 | `ChannelError` | 渠道验签失败、加解密失败、发送 API 报错 | HTTP 层转 4xx/5xx 或记录日志 |
+| `EvaluationError` | 评测集/报告格式错误、为空、重复 id、评测参数越界 | 退出码 1 |
+| `BackupError` | 备份/恢复被安全规则拒绝、校验失败、目标非空或路径不安全 | 退出码 1 |
 
 ## 5. CLI 规范
 
@@ -364,10 +402,14 @@ class WebhookServer:
 |---|---|---|
 | `init` | `--domain FILE` | 校验并锁定领域，创建目录、配置、记忆/技能存储、创世技能、创世账本；输出路径与完整指纹 |
 | `verify` | — | 校验领域锁与账本链；输出领域名、完整指纹、账本条数；失败退出 1 |
-| `status` | — | 只读汇总：领域、记忆条数/字数/预算、技能数与名称、会话数、账本头哈希、模型、渠道开关 |
+| `status` | — | 只读汇总：领域、记忆条数/字数/预算/置顶/从未命中/命中、技能数与名称/从未加载/加载、会话数、快照数、容量压力、账本头哈希、模型、渠道开关 |
 | `chat` | `TEXT...`、`--session ID` | 单次对话，打印回复；默认会话 `cli:local` |
 | `evolve` | `--session ID`、`--dry-run`、`--rollback SNAPSHOT_ID` | 运行一轮进化或回滚；打印逐条接受/拒绝与快照 ID |
 | `prune` | `--keep N` | 清理旧快照，只保留最近 N 份（默认读取 `config.toml [evolution] snapshot_keep`）；打印删除数与剩余数 |
+| `capacity` | `--json` | 只读打印容量占比、命中统计与低价值候选；`--json` 输出完整报告 |
+| `eval` | `--set FILE`（必填）、`--top-k N`、`--answers`、`--baseline FILE`、`--output FILE`、`--no-save`、`--json` | 跑 golden set；默认只评检索，`--answers` 调模型检查回答；打印六项指标与失败用例；报告默认存 `evolution/evals/` |
+| `backup` | `--output FILE` | 校验实例后打包为 `tar.gz` 并写 `.sha256`；默认放在实例目录旁；拒绝写入实例目录内部 |
+| `restore` | `--from FILE`、`--to DIR` | 校验校验和、解包到临时目录并通过 `verify_instance` 后恢复到目标（默认 `--home`，必须不存在或为空） |
 | `serve` | — | 前台启动 webhook 服务；打印监听地址；`Ctrl-C` 正常退出 |
 
 退出码：0 成功；1 业务/校验失败；2 参数错误（argparse 默认）；130 键盘中断。
@@ -376,7 +418,8 @@ class WebhookServer:
 
 - 进程模型：单进程多线程。`WebhookServer` 用 `ThreadingHTTPServer`，每个请求一线程。
 - 每个渠道自带 `ThreadPoolExecutor(max_workers=2)` 处理耗时任务（飞书全异步；微信等 4 秒）。
-- `MemoryStore`、`SkillStore`、`SessionStore` 共享同一把实例级 `RLock`，`Ledger` 另有自己的追加锁；文件写入原子替换。
+- `MemoryStore`、`SkillStore`、`SessionStore` 与各自的 `UsageTracker` 共享同一把实例级 `RLock`，`Ledger` 另有自己的追加锁；文件写入原子替换。
+- `/metrics` 的请求计数由 `WebhookServer` 自己的小锁保护；`Runtime.status()` 读取存储快照用于健康检查与指标渲染。
 - `EvolutionEngine.run` 用运行锁串行整轮进化（LLM 调用在状态锁之外，不阻塞对话）；快照→应用→记账与回滚在状态锁内完成；`remember` 在同一把状态锁内完成校验→快照→写入→记账。
 - LLM 客户端与 HTTP 客户端无共享可变状态（除 token 缓存的锁）。
 
@@ -393,10 +436,12 @@ class WebhookServer:
 | 代理 | `test_agent.py` | 提示词含宪章/记忆/技能；工具调用循环；`remember` 通过（带快照、可按快照回滚）与拒绝；工具轮次上限；历史裁剪与会话落盘；状态锁共享 |
 | LLM/HTTP | `test_llm.py` | 请求头/体字段、工具 schema、响应解析、非 2xx 转 `LLMError`、缺密钥报 `ConfigError`；真实本地服务器验证拒绝重定向（不转发 Authorization）与响应体大小上限 |
 | 提示词/工具函数 | `test_prompts.py`、`test_util.py` | 提示词包含领域宪章/记忆/技能/渠道与进化约束；时间、哈希、规范 JSON、原子写入、标签/分词/截断 |
+| 评测/容量 | `test_evaluation.py`、`test_capacity.py` | 示例集与坏集校验；检索指标与零副作用；`--answers` 预期/禁用词；报告保存与基线对比；命中统计、候选过滤、置顶/创世豁免、容量压力、删除剪枝 |
+| 备份 | `test_backup.py` | 往返恢复与 `verify_instance`、权限 0600；拒绝实例内输出、非空目标、篡改校验和、路径穿越；无 sidecar 标记 `checksum_verified=false` |
 | 渠道 | `test_feishu.py`、`test_wechat.py` | 挑战、token/签名校验、时间窗过期拒绝、加密事件（有 `cryptography` 时）、事件解析与去重、回复 API 调用；微信签名、echostr、MsgId 重复只分发一次、XML 往返、超时转客服消息 |
-| 服务与端到端 | `test_server.py`、`test_e2e.py` | `/health`、404/405/413；真实 socket 起服务，模拟微信与飞书回调走完「回消息 → 自动/手动进化 → 记忆增长 → verify 通过」 |
+| 服务与端到端 | `test_server.py`、`test_e2e.py` | `/health`、`/metrics`（含 405、指标刷新、不含密钥）、404/405/413；真实 socket 起服务，模拟微信与飞书回调走完「回消息 → 自动/手动进化 → 记忆增长 → verify 通过」 |
 
-验收门槛（本地与 CI 相同）：`ruff check .` 通过、全部单测通过（有 `cryptography` 时包含加密事件用例）、`scripts/smoke.py` 用真实 HTTP 打 mock LLM 跑通 `init → chat（工具调用）→ evolve → verify → serve /health → rollback → 篡改检测`。
+验收门槛（本地与 CI 相同）：`ruff check .` 通过、全部单测通过（有 `cryptography` 时包含加密事件用例）、`scripts/smoke.py` 用真实 HTTP 打 mock LLM 跑通 `init → chat（工具调用）→ evolve → /health + /metrics → eval → backup/restore → verify → rollback → 篡改检测`。
 
 ## 8. 决策记录
 

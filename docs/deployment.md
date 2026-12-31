@@ -74,7 +74,10 @@ xiaomai --home ~/.xiaomai evolve --dry-run
 ```bash
 xiaomai --home ~/.xiaomai serve      # 默认 127.0.0.1:8765
 curl -s http://127.0.0.1:8765/health
+curl -s http://127.0.0.1:8765/metrics | head
 ```
+
+`/health` 返回 JSON 探活信息；`/metrics` 返回 Prometheus 文本（`xiaomai_up`、记忆/技能/账本计数、命中合计、容量压力、按路由与状态码的请求数等），不包含密钥或会话正文，指标为进程内累计值、重启清零。灰度或线上排障时建议把 `/metrics` 接到已有 Prometheus/抓取器，或将输出按时间落盘采样。
 
 服务默认只监听回环地址，**不要**直接监听 `0.0.0.0` 暴露到公网。用反向代理或隧道提供 HTTPS 后把公网地址填到飞书/微信后台：
 
@@ -91,6 +94,41 @@ curl -s http://127.0.0.1:8765/health
 
 常驻运行可交给 systemd / launchd / supervisor；定时进化可用 cron 每小时执行一次 `xiaomai --home ~/.xiaomai evolve`，或直接开启 `config.toml` 的 `[evolution] auto = true`。
 
-## 7. 备份与迁移
+## 7. 备份、恢复与迁移
 
-需要一起备份的是整个实例目录；恢复后 `xiaomai verify` 应通过。`.instance_key` 与 `lock.json` 必须与 `domain.toml` 成对保存，缺任何一个都无法通过校验。迁移机器时把实例目录拷走并设置好环境变量即可。
+需要一起备份的是整个实例目录；`.instance_key` 与 `lock.json` 必须与 `domain.toml` 成对保存，缺任何一个都无法通过校验。推荐用内置命令生成带校验和的归档：
+
+```bash
+# 备份前会先 verify_instance；归档输出到实例目录之外（默认实例目录旁）
+xiaomai --home ~/.xiaomai backup --output /backup/xiaomai-20261231.tar.gz
+# 产物：/backup/xiaomai-20261231.tar.gz 与同名 .sha256
+
+# 恢复：目标目录必须不存在或为空；校验和、路径安全与 verify_instance 通过后才落盘
+xiaomai restore --from /backup/xiaomai-20261231.tar.gz --to /srv/xiaomai-restored
+xiaomai --home /srv/xiaomai-restored verify
+```
+
+说明：
+
+- 归档包含实例内全部文件（含 `memory/usage.json`、`skills/.usage.json`、`evolution/evals/`、快照与账本）。
+- 恢复时若存在同名 `.sha256` 则必须匹配，否则拒绝；没有 `.sha256` 时仍会做结构与领域锁校验，并在输出里标 `未提供 .sha256，已做结构与领域锁校验`。不要手工解包覆盖正在运行的实例；先恢复到新目录验证后再切换。
+- 迁移机器时把实例目录或归档拷过去，确认 `.instance_key` 权限为 `0600`，并设置好全部环境变量（`XIAOMAI_LLM_API_KEY`、渠道凭据等）。
+- `backup` 是离线整目录快照，不做增量与定时调度；可用 cron 定期执行并另行轮转旧归档。
+
+## 8. 上线后的评测与容量巡检
+
+```bash
+# 默认只评确定性检索，不调用模型、不写命中统计、不改会话
+xiaomai --home ~/.xiaomai eval --set examples/evals/ic-materials.jsonl
+
+# 额外调用模型检查预期/禁用词，并与上次报告对比差值
+xiaomai --home ~/.xiaomai eval --set examples/evals/ic-materials.jsonl \
+  --answers --baseline ~/.xiaomai/evolution/evals/eval-<时间戳>.json
+
+# 查看记忆预算占比、技能数量占比、从未命中条目与低价值候选
+xiaomai --home ~/.xiaomai capacity
+```
+
+- 评测报告默认保存在 `evolution/evals/eval-*.json`，记录 `meta.model` 与 `meta.domain_hash`；换模型或换领域后，旧基线仅作参考。
+- 示例评测集只有 8 题，是格式模板；请按自己的领域补充 `expected_memory_ids` / `expected_memory_terms` / `expected_skill` / 回答预期与禁用词。
+- `capacity` 只读，不会自动删除任何记忆或技能；删除/合并仍由 `evolve` 提案、校验、记账与快照回滚完成。容量占比 ≥ 0.8 时提示词会建议模型先合并/淘汰低价值条目。

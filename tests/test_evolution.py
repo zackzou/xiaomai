@@ -13,6 +13,7 @@ from xiaomai.evolution import ProposalError, parse_proposal, snapshot_ids
 from xiaomai.ledger import Ledger
 from xiaomai.llm import LLMResponse
 from xiaomai.paths import InstancePaths
+from xiaomai.skills import Skill
 
 SECRET = "sk-" + "abcdefghijklmnopqrstuvwx"
 
@@ -158,6 +159,95 @@ class EvolutionTest(unittest.TestCase):
             self.assertEqual(second.status, "empty")
             self.assertEqual(len(fake.calls), 2)
             self.assertTrue(fake.calls[1]["json_mode"])
+        finally:
+            runtime.close()
+
+    def test_skill_remove_and_genesis_protection(self) -> None:
+        runtime = open_runtime(self.home, llm=FakeLLM([]))
+        try:
+            runtime.skills.create(
+                Skill(
+                    name="ald-precursor-checklist",
+                    description="ALD 前驱体选型的检查清单与判据",
+                    when_to_use="用户询问 ALD 前驱体选型时",
+                    domain_tags=["ALD", "前驱体"],
+                    body=SKILL_CREATE["body"],
+                    origin="evolved",
+                )
+            )
+            runtime.skills.record_hit("ald-precursor-checklist")
+            fake = FakeLLM(
+                [
+                    LLMResponse(content="回答"),
+                    LLMResponse(
+                        content=proposal_text(
+                            skills=[
+                                {
+                                    "op": "remove",
+                                    "name": "ald-precursor-checklist",
+                                    "reason": "低命中且内容可合并",
+                                },
+                                {
+                                    "op": "remove",
+                                    "name": "domain-brief",
+                                    "reason": "尝试删除创世技能",
+                                },
+                            ]
+                        )
+                    ),
+                ]
+            )
+            runtime.llm = fake  # type: ignore[assignment]
+            runtime.agent.llm = fake
+            runtime.evolution.llm = fake
+            run_chat(fake, runtime)
+            report = runtime.evolve()
+            self.assertEqual(report.status, "ok")
+            self.assertEqual([item["type"] for item in report.accepted], ["skill.remove"])
+            self.assertEqual(len(report.rejected), 1)
+            self.assertIn("创世技能", "；".join(report.rejected[0]["reasons"]))
+            self.assertIsNone(runtime.skills.get("ald-precursor-checklist"))
+            self.assertIsNotNone(runtime.skills.get("domain-brief"))
+            self.assertEqual(runtime.skills.usage(), {})
+            records = self._ledger_records(runtime)
+            self.assertEqual(
+                [item["type"] for item in records[-3:]],
+                ["skill.remove", "skill.remove", "run.summary"],
+            )
+            self.assertEqual(
+                [item["status"] for item in records[-3:-1]], ["accepted", "rejected"]
+            )
+        finally:
+            runtime.close()
+
+    def test_evolution_prompt_includes_capacity_usage(self) -> None:
+        runtime = open_runtime(
+            self.home,
+            llm=FakeLLM(
+                [
+                    LLMResponse(content="回答"),
+                    LLMResponse(content=proposal_text()),
+                ]
+            ),
+        )
+        try:
+            entry = runtime.memory.add(
+                kind="fact",
+                text="ALD 前驱体选型要看蒸气压与热稳定性",
+                tags=["ALD", "前驱体"],
+                confidence=0.85,
+                source="test",
+            )
+            runtime.memory.record_hits([entry.id])
+            run_chat(runtime.llm, runtime)
+            report = runtime.evolve()
+            self.assertEqual(report.status, "ok")
+            prompt = runtime.llm.calls[1]["messages"][1]["content"]  # type: ignore[attr-defined]
+            self.assertIn("# 容量与使用统计", prompt)
+            self.assertIn("命中合计 1", prompt)
+            self.assertIn("从未命中 0", prompt)
+            self.assertIn("低价值候选", prompt)
+            self.assertIn(entry.id, prompt)
         finally:
             runtime.close()
 

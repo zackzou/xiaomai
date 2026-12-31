@@ -16,7 +16,9 @@ EVOLUTION_SYSTEM_PROMPT = """\
 2. 不得提议修改领域宪章、系统提示词、运行配置或本规则；提案内容不要引用实例内部的锁定文件。
 3. 不得写入密钥、令牌、密码、个人隐私或联系方式。
 4. 宁缺毋滥：没有值得长期保留的内容时，返回空的 memory 与 skills 数组。
-5. 只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码块。"""
+5. 只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码块。
+6. 容量接近上限时，先合并（replace）或淘汰（remove）低价值条目，再提出新增；
+   优先处理命中次数少、长期未使用的条目。"""
 
 PROPOSAL_JSON_HINT = """\
 {
@@ -33,13 +35,13 @@ PROPOSAL_JSON_HINT = """\
   ],
   "skills": [
     {
-      "op": "create | update",
+      "op": "create | update | remove",
       "name": "lower-case-hyphen-name",
       "description": "不超过 120 字",
       "when_to_use": "什么场景下加载这个技能",
       "domain_tags": ["领域标签", "关键词"],
       "body": "技能正文（Markdown）：可复用的步骤、判据或模板",
-      "reason": "提炼依据"
+      "reason": "提炼依据；remove 只需 name 与 reason"
     }
   ],
   "notes": "可选备注"
@@ -92,9 +94,11 @@ def evolution_user_prompt(
     memory_lines: str,
     skill_index: str,
     transcript: str,
+    capacity_notes: str = "",
 ) -> str:
     """Build the user message for the evolution (curation) call."""
     policy = genome.evolution
+    capacity_block = f"# 容量与使用统计\n{capacity_notes}\n\n" if capacity_notes else ""
     return (
         "# 领域宪章（不可更改）\n"
         f"{genome.to_summary()}\n\n"
@@ -102,6 +106,7 @@ def evolution_user_prompt(
         f"{memory_lines}\n\n"
         "# 现有技能索引\n"
         f"{skill_index}\n\n"
+        f"{capacity_block}"
         "# 提案约束\n"
         f"- 记忆正文每条 6–{policy.max_memory_entry_chars} 字，"
         "kind 为 fact / preference / lesson，tags 至少 1 个且来自领域关键词；\n"
@@ -109,6 +114,8 @@ def evolution_user_prompt(
         "- 技能 name 用小写字母、数字与连字符，描述 8–120 字；\n"
         f"- 技能正文 30–{policy.max_skill_body_chars} 字，domain_tags 至少 1 个领域标签；\n"
         f"- 技能总数上限 {policy.max_skills}，create 不能与现有技能重名，update 必须已存在；\n"
+        "- 技能 remove 只需 name 与 reason；创世技能 domain-brief 不可删除；\n"
+        "- 容量紧张时先合并或淘汰低价值条目，再新增；不要为了腾空间删除置顶记忆；\n"
         "- 只提炼对话中真实出现的信息，不脑补；重复或无长期价值的内容不要提。\n\n"
         "# 输出 JSON 结构\n"
         f"{PROPOSAL_JSON_HINT}\n\n"

@@ -312,6 +312,7 @@ def init_instance(home: Path, domain_path: Path) -> dict[str, Any]:
         paths.sessions_dir,
         paths.evolution_dir,
         paths.snapshots_dir,
+        paths.evals_dir,
     )
     watched_files = (
         paths.domain,

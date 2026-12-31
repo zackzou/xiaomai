@@ -46,7 +46,7 @@
   ],
   "skills": [
     {
-      "op": "create | update",
+      "op": "create | update | remove",
       "name": "lower-case-hyphen-name",
       "description": "不超过 120 字",
       "when_to_use": "什么时候加载这个技能",
@@ -59,7 +59,7 @@
 }
 ```
 
-提案结构里**没有任何能修改宪章、系统提示词、配置或代码的字段**。`remove` 只需 `target_id` 与 `reason`。
+提案结构里**没有任何能修改宪章、系统提示词、配置或代码的字段**。记忆 `remove` 只需 `target_id` 与 `reason`；技能 `remove` 只需 `name` 与 `reason`，创世技能 `domain-brief` 不可删除。容量接近上限时，模型被要求优先对低命中条目提出 `replace`（合并）或 `remove`（淘汰），而不是继续新增。
 
 ## 5. 确定性校验规则
 
@@ -93,13 +93,20 @@
 
 `ValidationResult(ok, score, reasons, tags)`。被拒理由为面向人的中文短句（例如「领域相关性不足（0.25 < 0.5）」「疑似包含密钥或凭据」「与现有记忆重复」），便于在 CLI 报告与账本里审计。
 
+### 5.6 容量与使用统计
+
+- `recall` 命中记忆、`skill_view` 成功加载技能时，`UsageTracker` 在独立 sidecar 记一次命中（`memory/usage.json`、`skills/.usage.json`），不改正文、不占 `memory_budget_chars`，也不进入提示词/会话。
+- `capacity.build_capacity_report` 是只读的：记忆按正文字数与预算比、技能按数量与 `max_skills` 比，任一 ≥ 0.8 记为 `pressure`。低价值候选按命中次数升序，跳过 `pinned` 记忆和创世技能 `domain-brief`，理由为「从未命中」或「仅命中 N 次」。
+- 进化请求会在用户提示词里注入容量与使用统计（含候选 ID/名称与命中数），让模型提出 `replace`/`remove`；系统**不会自动执行**候选，所有删除仍要过校验、写账本、可由快照回滚。
+- `xiaomai capacity` / `xiaomai status` 只展示同一份报告，不修改状态；删除记忆或技能时自动剪掉对应命中统计。
+
 ## 6. 应用与记账
 
 一次真实运行（非 `--dry-run`）的顺序：
 
 1. LLM 调用成功且提案可解析后，生成快照 `evolution/snapshots/<snapshot_id>.json`（包含当时完整的记忆与技能状态）；创建后按 `config.toml [evolution] snapshot_keep`（默认 20）自动删除更旧的快照。调用模型时显式请求 `json_mode=True`。
 2. 逐条处理记忆提案：`add` / `replace` / `remove`；结构、领域、安全、去重、预算任一不过 → 拒绝并记账。
-3. 逐条处理技能提案：`create`（已存在则拒绝，提示改用 `update`）/ `update`（不存在则拒绝）；成功后 `version + 1`，保留 `origin` 与 `created_at`。
+3. 逐条处理技能提案：`create`（已存在则拒绝，提示改用 `update`）/ `update`（不存在则拒绝；成功后 `version + 1`，保留 `origin` 与 `created_at`）/ `remove`（创世技能 `domain-brief` 拒绝；不存在记 `skill.invalid`；成功删除后剪掉命中统计）。
 4. 每条无论接受或拒绝都追加一条账本记录：
 
 ```json
@@ -108,7 +115,7 @@
             "reasons": [], "score": 0.75, "session_id": "feishu:oc_xxx"}}
 ```
 
-`type` 取值：`memory.add|replace|remove|agent_add`、`skill.create|update`、`memory.invalid`、`skill.invalid`、`proposal.rejected`、`run.summary`、`rollback`、`genesis`。
+`type` 取值：`memory.add|replace|remove|agent_add`、`skill.create|update|remove`、`memory.invalid`、`skill.invalid`、`proposal.rejected`、`run.summary`、`rollback`、`genesis`。
 
 5. 若本次至少接受了一项，追加 `run.summary` 并保留快照；若全部被拒，删除快照（避免无意义快照堆积），`run.summary` 仍记录 `snapshot: null`。
 6. 更新 `state.json` 水位。
@@ -147,7 +154,8 @@
 ## 9. 提示词要点（实现见 `prompts.py`）
 
 - 记忆/技能策展人角色，明确「领域宪章不可更改」「不写密钥隐私」「宁缺毋滥，没有就返回空数组」「只输出 JSON」。
-- 输入只包含：宪章摘要、现有记忆（含 ID，便于 replace/remove）、技能索引、未处理对话片段。
+- 输入只包含：宪章摘要、现有记忆（含 ID，便于 replace/remove）、技能索引、容量与使用统计（含低价值候选）、未处理对话片段。
+- 提示词额外约束：容量接近上限时先合并/淘汰低价值条目；不要删除置顶记忆或创世技能 `domain-brief`；技能 `remove` 只需 `name` 与 `reason`。
 - 现有记忆与技能索引会随进化增长，因此提示词体积受记忆预算与技能上限约束，不会无限膨胀；技能正文只在 `skill_view` 时进入对话上下文。
 
 ## 10. 可调项

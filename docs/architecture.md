@@ -95,9 +95,14 @@ flowchart LR
 | `http.py` | 标准库 HTTP 客户端：拒绝 3xx 重定向（防请求头外泄）、响应体上限 4 MiB | 不保存业务凭据 |
 | `channels/feishu.py` | 飞书事件订阅：验签/挑战、事件解析、去重、后台处理、回复消息 | 不处理飞书以外的协议 |
 | `channels/wechat.py` | 微信公众号：签名与时间窗校验、MsgId 去重、XML 解析与被动回复、超时转客服消息 | 不接个人微信非官方协议 |
-| `server.py` | 标准库 HTTP 服务：路由 `/webhooks/*` 与 `/health` | 不做 TLS 终止（交给反向代理/隧道） |
-| `runtime.py` | 组装依赖、消息入口、自动进化调度、状态汇总 | 不实现具体渠道协议 |
-| `cli.py` | `init / verify / status / chat / evolve / prune / serve` 七个命令 | 不隐藏错误码 |
+| `usage.py` | 记忆/技能命中统计 sidecar（原子写入、删除剪枝、独立于正文与预算） | 不修改记忆/技能内容 |
+| `capacity.py` | 只读容量报告：预算占比、命中合计、低价值候选（跳过置顶与创世技能） | 不自动删除或修改任何条目 |
+| `evaluation.py` | 加载 JSONL golden set，评记忆召回/技能命中，`--answers` 时查预期/禁用词，报告保存与基线对比 | 默认不调用模型、不写命中统计、不落会话 |
+| `backup.py` | 校验实例后打 `tar.gz` + `.sha256`；恢复时校验和、路径穿越、`verify_instance` 后才落盘 | 不覆盖非空目录，不允许输出到实例内 |
+| `metrics.py` | 渲染 Prometheus 文本指标（计数、命中、容量压力、请求数） | 不输出任何密钥或会话正文 |
+| `server.py` | 标准库 HTTP 服务：路由 `/webhooks/*`、`/health` 与 `/metrics` | 不做 TLS 终止（交给反向代理/隧道） |
+| `runtime.py` | 组装依赖、消息入口、自动进化调度、状态与容量汇总 | 不实现具体渠道协议 |
+| `cli.py` | `init / verify / status / chat / evolve / prune / capacity / eval / backup / restore / serve` 共 11 个命令 | 不隐藏错误码 |
 
 ## 4. 核心概念
 
@@ -240,8 +245,10 @@ flowchart TD
 
 - **CLI 单次对话**：`xiaomai chat "..."`，本地终端或 cron 调试用。
 - **进化任务**：`xiaomai evolve [--dry-run] [--session ID]`，可手动或定时（cron / systemd timer）。
-- **Webhook 服务**：`xiaomai serve`，承载飞书与微信公众号回调，`/health` 供探活。
-- **初始化/审计**：`xiaomai init` / `xiaomai verify` / `xiaomai status`。
+- **Webhook 服务**：`xiaomai serve`，承载飞书与微信公众号回调，`/health` 探活、`/metrics` 导出 Prometheus 文本指标。
+- **初始化/审计**：`xiaomai init` / `xiaomai verify` / `xiaomai status` / `xiaomai capacity`。
+- **评测**：`xiaomai eval --set <jsonl>`，默认评确定性检索，`--answers` 调模型；报告落 `evolution/evals/` 可作基线与版本对比。
+- **备份/恢复**：`xiaomai backup` 生成 `tar.gz` + `.sha256`；`xiaomai restore --from ... --to ...` 校验后恢复到新目录或空目录。
 
 部署与渠道申请步骤见 [deployment.md](deployment.md)。
 
@@ -261,6 +268,6 @@ flowchart TD
 
 ## 12. 路线图
 
-- v0.2：飞书长连接模式（无需公网回调）、企业微信自建应用适配、技能命中统计与淘汰建议。
-- v0.3：定时进化任务内置（周检）、账本外部锚定、可选 SQLite 会话存储、可观测指标导出。
-- 持续：更多领域示例宪章、记忆召回质量评测集。
+- v0.2：飞书长连接模式（无需公网回调）、企业微信自建应用适配、定时进化任务内置（周检）。
+- v0.3：账本外部锚定、可选 SQLite 会话存储、告警与指标持久化。
+- 持续：更多领域示例宪章与 golden set、记忆摘要/合并策略。

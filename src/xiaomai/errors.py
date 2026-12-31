@@ -41,3 +41,11 @@ class HttpRequestError(XiaomaiError):
 
 class ChannelError(XiaomaiError):
     """A channel adapter could not verify, decrypt, parse, or send a message."""
+
+
+class EvaluationError(XiaomaiError):
+    """An evaluation set or report is malformed or missing."""
+
+
+class BackupError(XiaomaiError):
+    """A backup or restore operation failed or was refused for safety."""

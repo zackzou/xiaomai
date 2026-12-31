@@ -37,6 +37,7 @@
 ## 5. 模块边界
 
 - 依赖方向：`cli` / `server` → `runtime` → `agent` / `evolution` → `memory` / `skills` / `validator` / `ledger` / `llm`。低层模块不得反向导入高层。
+- `usage.py` 仅依赖 `util` / `errors`；`capacity.py` 只读 `memory`/`skills` 与 `usage`；`evaluation.py` 只在函数内调用传入的 `Runtime`；`backup.py` 依赖 `domain`/`config`/`errors`；`metrics.py` 只渲染传入的字典，不直接读存储。
 - `domain.py`、`memory.py`、`skills.py`、`validator.py` 不导入 `agent`、`evolution`、`channels`、`server`、`cli`。
 - `channels/*` 只依赖 `channels/base.py`、`config.py`、`errors.py`、`http.py`，不直接调用 `Agent`；入站消息经 `dispatcher` 回调交给 `Runtime`。
 - 提示词全部集中在 `prompts.py`，其它模块不内联长提示词。

@@ -18,6 +18,7 @@ from typing import Any
 
 from . import prompts
 from .agent import SessionStore
+from .capacity import build_capacity_report, format_capacity_prompt
 from .config import Config
 from .domain import DomainGenome
 from .errors import LLMError, StoreError, ValidationError
@@ -341,11 +342,20 @@ class EvolutionEngine:
                 transcript_parts.append("\n".join(lines))
             if not targets:
                 return EvolutionReport(status="empty", message="没有待处理的对话消息")
+            capacity_notes = format_capacity_prompt(
+                build_capacity_report(
+                    memory=self.memory,
+                    skills=self.skills,
+                    memory_budget_chars=self.genome.evolution.memory_budget_chars,
+                    max_skills=self.genome.evolution.max_skills,
+                )
+            )
             user_prompt = prompts.evolution_user_prompt(
                 genome=self.genome,
                 memory_lines=self.memory.render_for_prompt(),
                 skill_index=self.skills.index_for_prompt(),
                 transcript="\n\n".join(transcript_parts),
+                capacity_notes=capacity_notes,
             )
         target_sessions = [sid for sid, _ in targets]
         ledger_session = target_sessions[0] if len(target_sessions) == 1 else None
@@ -665,7 +675,9 @@ class EvolutionEngine:
         session_id: str | None,
     ) -> None:
         item_type = (
-            f"skill.{item.op}" if item.op in ("create", "update") else "skill.invalid"
+            f"skill.{item.op}"
+            if item.op in ("create", "update", "remove")
+            else "skill.invalid"
         )
         payload = item.to_dict()
 
@@ -679,6 +691,26 @@ class EvolutionEngine:
                 session_id=session_id,
                 score=score,
             )
+
+        if item.op == "remove":
+            if item.name == "domain-brief":
+                reject(("创世技能 domain-brief 不可删除",))
+                return
+            if not self.skills.exists(item.name):
+                reject((f"remove 需要一个存在的技能：{item.name or '(空)'}",))
+                return
+            if not dry_run:
+                self.skills.delete(item.name)
+            self._accept(
+                item_type=item_type,
+                payload={"name": item.name, "reason": item.reason},
+                summary={"op": "remove", "name": item.name},
+                score=1.0,
+                accepted=accepted,
+                dry_run=dry_run,
+                session_id=session_id,
+            )
+            return
 
         if item.op == "create":
             if self.skills.exists(item.name):

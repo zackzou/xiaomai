@@ -55,26 +55,33 @@ No install needed to test or smoke:
 
 ```bash
 make test     # stdlib unittest, temporary instances, no network
-make smoke    # offline smoke: init → verify → tamper check → chat (scripted LLM) → evolve (dry-run + apply) → /health over real HTTP → rollback
+make smoke    # offline smoke: init → verify → tamper check → chat → evolve → /health + /metrics → eval → backup/restore → rollback
 ```
 
 ## CLI and layout
 
-`xiaomai init | verify | status | chat | evolve [--dry-run] [--session ID] [--rollback SNAPSHOT] | prune [--keep N] | serve`
+`xiaomai init | verify | status | chat | evolve [--dry-run] [--session ID] [--rollback SNAPSHOT] | prune [--keep N] | capacity [--json] | eval --set FILE [--top-k N] [--answers] [--baseline FILE] [--output FILE] [--no-save] [--json] | backup [--output FILE] | restore --from FILE [--to DIR] | serve`
 
 Instance directory (default `~/.xiaomai`):
 
 ```
 domain.toml      locked domain genome       lock.json      sha256 + HMAC lock
 config.toml      model, channels, auto-evolve switch
-memory/          memory.json + MEMORY.md (rendered)
-skills/          <name>/SKILL.md (TOML front matter)
+memory/          memory.json + MEMORY.md + usage.json (hit counts, not in budget)
+skills/          <name>/SKILL.md (TOML front matter) + .usage.json
 sessions/        JSONL transcripts
-evolution/       ledger.jsonl (hash chain) · state.json · snapshots/
+evolution/       ledger.jsonl (hash chain) · state.json · snapshots/ · evals/
 ```
 
 Snapshots are pruned automatically to the latest `snapshot_keep` (default 20, set in
 `config.toml [evolution]`); `xiaomai prune --keep N` prunes manually.
+
+Evaluation, capacity and operations:
+`xiaomai eval --set examples/evals/ic-materials.jsonl` runs a deterministic golden-set evaluation
+(memory recall, skill hit rate; `--answers` additionally calls the configured model);
+`xiaomai capacity` reports budget use, hit counts and low-value candidates;
+`GET /metrics` exports Prometheus text metrics; `xiaomai backup` / `restore` create and verify
+tar.gz archives with a SHA-256 sidecar.
 
 Channels: Feishu custom app + bot → subscribe `im.message.receive_v1` → `https://<host>/webhooks/feishu`.
 WeChat Official Account → server URL `https://<host>/webhooks/wechat`, plaintext/compatible mode
@@ -89,6 +96,10 @@ an HTTPS reverse proxy or tunnel. Setup details are in [docs/deployment.md](docs
   intentionally out of scope.
 - Channel adapters are tested against protocol fixtures and a local fake HTTP layer; **no live
   Feishu/WeChat credentials were used for end-to-end verification** (no credentials ship in this repo).
+- `eval` checks deterministic retrieval by default; only `--answers` calls the model. The bundled
+  8-case golden set is a template, not a domain benchmark.
+- `/metrics` is process-local and resets on restart; `backup`/`restore` are offline full-instance
+  operations, not scheduled incremental backups.
 
 ## Docs
 

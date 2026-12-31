@@ -98,6 +98,8 @@ class AgentTest(unittest.TestCase):
             payload = json.loads(tool_message["content"])
             self.assertEqual(len(payload["matches"]), 1)
             self.assertIn("蒸气压", payload["matches"][0]["text"])
+            entry_id = payload["matches"][0]["id"]
+            self.assertEqual(runtime.memory.usage_for(entry_id).hits, 1)
             # Tool chatter is not persisted; only the final exchange is.
             self.assertEqual(len(runtime.sessions.records("cli:recall")), 2)
         finally:
@@ -119,6 +121,7 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(len(tool_messages), 2)
             self.assertIn("领域工作准则", tool_messages[0]["content"])
             self.assertIn("技能不存在", json.loads(tool_messages[1]["content"])["error"])
+            self.assertEqual(runtime.skills.usage_for("domain-brief").hits, 1)
         finally:
             runtime.close()
 

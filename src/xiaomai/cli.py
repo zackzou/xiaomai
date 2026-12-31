@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from . import __version__
+from .backup import create_backup, restore_backup
+from .capacity import format_capacity_report
 from .domain import init_instance, read_lock, verify_instance
 from .errors import XiaomaiError
+from .evaluation import (
+    compare_reports,
+    evaluate_runtime,
+    load_eval_report,
+    load_eval_set,
+    save_eval_report,
+)
 from .evolution import EvolutionReport, preview_text, snapshot_ids
 from .ledger import Ledger
 from .paths import InstancePaths
@@ -61,6 +72,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prune_parser.set_defaults(func=_cmd_prune)
 
+    capacity_parser = sub.add_parser("capacity", help="查看容量、命中统计与淘汰候选")
+    capacity_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    capacity_parser.set_defaults(func=_cmd_capacity)
+
+    eval_parser = sub.add_parser("eval", help="用 golden set 离线评测记忆召回、技能与回答")
+    eval_parser.add_argument("--set", required=True, help="评测集 JSONL 文件路径")
+    eval_parser.add_argument("--top-k", type=int, default=5, help="召回/技能检索条数（1–10）")
+    eval_parser.add_argument(
+        "--answers",
+        action="store_true",
+        help="额外调用模型生成回答并检查预期/禁用词（默认只评检索）",
+    )
+    eval_parser.add_argument("--baseline", help="基线评测报告 JSON，输出逐项差值")
+    eval_parser.add_argument("--output", help="评测报告保存路径（默认 evolution/evals/）")
+    eval_parser.add_argument("--no-save", action="store_true", help="不保存评测报告")
+    eval_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    eval_parser.set_defaults(func=_cmd_eval)
+
+    backup_parser = sub.add_parser("backup", help="打包实例备份（tar.gz + SHA-256）")
+    backup_parser.add_argument("--output", help="备份文件路径（默认实例目录旁）")
+    backup_parser.set_defaults(func=_cmd_backup)
+
+    restore_parser = sub.add_parser("restore", help="从备份恢复到新目录并校验")
+    restore_parser.add_argument(
+        "--from", dest="archive", required=True, help="备份 tar.gz 文件路径"
+    )
+    restore_parser.add_argument(
+        "--to", help="恢复到的目录（默认使用 --home 指定的实例目录，必须不存在或为空）"
+    )
+    restore_parser.set_defaults(func=_cmd_restore)
+
     serve_parser = sub.add_parser("serve", help="启动飞书/微信 webhook 服务")
     serve_parser.set_defaults(func=_cmd_serve)
     return parser
@@ -105,10 +147,16 @@ def _cmd_status(args: argparse.Namespace, home: Path) -> int:
     print(f"锁定时间：{domain['locked_at']}")
     print(
         f"记忆：{memory['entries']} 条 / {memory['chars']} 字（预算 {memory['budget_chars']}）"
+        f" · 置顶 {memory['pinned']} · 从未命中 {memory['never_hit']} · 命中 {memory['hits']}"
     )
     names = "、".join(skills["names"]) if skills["names"] else "无"
-    print(f"技能：{skills['count']}/{skills['max']}（{names}）")
-    print(f"会话：{data['sessions']['count']} 个")
+    print(
+        f"技能：{skills['count']}/{skills['max']}（{names}）"
+        f" · 从未加载 {skills['never_used']} · 加载 {skills['hits']}"
+    )
+    print(f"会话：{data['sessions']['count']} 个 · 快照：{data['snapshots']['count']} 份")
+    pressure = "接近上限" if data["capacity"]["pressure"] else "正常"
+    print(f"容量压力：{pressure}")
     print(f"账本：{ledger['entries']} 条 · 头哈希 {str(ledger['head_hash'])[:16]}…")
     print(f"模型：{config['model']} @ {config['base_url']}")
     auto = "开启" if config["auto_evolve"] else "关闭"
@@ -173,6 +221,144 @@ def _cmd_prune(args: argparse.Namespace, home: Path) -> int:
     print(f"快照清理完成：删除 {len(removed)} 份，保留 {remaining} 份")
     if removed:
         print("已删除：" + "、".join(removed))
+    return 0
+
+
+def _cmd_capacity(args: argparse.Namespace, home: Path) -> int:
+    runtime = Runtime.open(home)
+    try:
+        report = runtime.capacity()
+    finally:
+        runtime.close()
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(format_capacity_report(report))
+    return 0
+
+
+def _format_metric(value: float | None) -> str:
+    return "—" if value is None else f"{value:.3f}"
+
+
+def _print_eval_report(
+    report: dict[str, Any],
+    *,
+    saved: Path | None,
+    baseline: dict[str, Any] | None,
+    comparison: dict[str, dict[str, float | None]] | None,
+) -> None:
+    meta = report["meta"]
+    metrics = report["metrics"]
+    if not isinstance(meta, dict) or not isinstance(metrics, dict):
+        raise ValueError("评测报告结构错误")
+    answer_label = "是" if meta.get("with_answers") else "否"
+    print(
+        f"评测集：{meta.get('set')} · {meta.get('cases')} 条 · top_k={meta.get('top_k')}"
+        f" · answers={answer_label} · 模型：{meta.get('model')}"
+    )
+    print(f"实例领域：{meta.get('domain')} · 领域指纹 {str(meta.get('domain_hash'))[:12]}…")
+    labels = (
+        ("memory_recall", "记忆召回"),
+        ("memory_pass_rate", "记忆通过率"),
+        ("skill_hit_rate", "技能命中率"),
+        ("skill_mrr", "技能 MRR"),
+        ("answer_pass_rate", "回答通过率"),
+        ("overall_pass_rate", "总体通过率"),
+    )
+    for key, label in labels:
+        value = metrics.get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            current: float | None = None
+        else:
+            current = float(value)
+        line = f"{label}：{_format_metric(current)}"
+        if comparison is not None:
+            item = comparison.get(key, {})
+            base = item.get("baseline")
+            delta = item.get("delta")
+            if delta is None:
+                line += f"（基线 {_format_metric(base)}，无可比差值）"
+            else:
+                line += f"（基线 {_format_metric(base)}，{delta:+.3f}）"
+        print(line)
+    if baseline is not None and isinstance(baseline.get("meta"), dict):
+        base_meta = baseline["meta"]
+        if base_meta.get("domain_hash") != meta.get("domain_hash"):
+            print("注意：基线与当前实例的领域指纹不同，对比仅作参考。")
+    if saved is not None:
+        print(f"报告已保存：{saved}")
+    cases = report.get("cases", [])
+    if isinstance(cases, list):
+        failed = [
+            item for item in cases if isinstance(item, dict) and item.get("pass") is False
+        ]
+        if failed:
+            print(f"未通过用例：{len(failed)} 条")
+            for item in failed:
+                memory = item.get("memory", {})
+                skill = item.get("skill", {})
+                answer = item.get("answer", {})
+                details = [
+                    f"记忆召回 {_format_metric(memory.get('recall'))}",
+                    f"技能排名 {skill.get('rank') or '—'}",
+                ]
+                if answer.get("missing"):
+                    details.append("缺回答词：" + "、".join(answer["missing"]))
+                if answer.get("forbidden"):
+                    details.append("出现禁用词：" + "、".join(answer["forbidden"]))
+                print(f"  - {item.get('id')}：" + "；".join(details))
+
+
+def _cmd_eval(args: argparse.Namespace, home: Path) -> int:
+    set_path = Path(args.set).expanduser()
+    cases = load_eval_set(set_path)
+    runtime = Runtime.open(home)
+    try:
+        report = evaluate_runtime(
+            runtime,
+            cases,
+            top_k=args.top_k,
+            with_answers=args.answers,
+            set_path=set_path,
+        )
+        saved = None
+        if not args.no_save:
+            output = Path(args.output).expanduser() if args.output else None
+            saved = save_eval_report(runtime.paths, report, output=output)
+    finally:
+        runtime.close()
+    baseline = load_eval_report(Path(args.baseline).expanduser()) if args.baseline else None
+    comparison = compare_reports(report, baseline) if baseline is not None else None
+    if args.json:
+        payload = dict(report)
+        if comparison is not None:
+            payload["comparison"] = comparison
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    _print_eval_report(report, saved=saved, baseline=baseline, comparison=comparison)
+    return 0
+
+
+def _cmd_backup(args: argparse.Namespace, home: Path) -> int:
+    output = Path(args.output).expanduser() if args.output else None
+    info = create_backup(home, output)
+    print(f"备份完成：{info.archive}")
+    print(f"SHA-256：{info.archive_sha256}")
+    print(f"文件：{info.files} 个 · 原始大小 {info.bytes} 字节")
+    print(f"校验文件：{info.checksum_file}")
+    return 0
+
+
+def _cmd_restore(args: argparse.Namespace, home: Path) -> int:
+    destination = Path(args.to).expanduser() if args.to else home
+    info = restore_backup(Path(args.archive).expanduser(), destination)
+    print(f"恢复完成：{info.dest}")
+    print(f"领域：{info.domain}（{info.slug}）")
+    print(f"领域指纹：{info.domain_hash}")
+    checksum = "通过" if info.checksum_verified else "未提供 .sha256，已做结构与领域锁校验"
+    print(f"校验：{checksum}")
+    print(f"文件：{info.files} 个")
     return 0
 
 

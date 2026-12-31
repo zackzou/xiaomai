@@ -2,6 +2,7 @@
 
 Routes:
 - ``GET /health`` -> JSON health/status (no secrets)
+- ``GET /metrics`` -> Prometheus text metrics (no secrets)
 - ``GET|POST /webhooks/feishu`` -> FeishuChannel
 - ``GET|POST /webhooks/wechat`` -> WeChatChannel
 
@@ -28,6 +29,7 @@ from .config import Config
 from .domain import read_lock
 from .errors import ConfigError
 from .http import HttpClient
+from .metrics import render_prometheus
 from .runtime import Runtime
 
 logger = logging.getLogger("xiaomai.server")
@@ -85,6 +87,8 @@ class WebhookServer:
         self._thread: threading.Thread | None = None
         self._started_at = time.monotonic()
         self._closed = False
+        self._request_lock = threading.Lock()
+        self._request_counts: dict[tuple[str, int], int] = {}
 
     def _dispatch(self, inbound: Any) -> str:
         return self.runtime.handle_message(
@@ -101,6 +105,25 @@ class WebhookServer:
             "channels": sorted(channel.name for channel in self.channels.values()),
             "uptime_s": round(time.monotonic() - self._started_at, 1),
         }
+
+    def _route_label(self, path: str) -> str:
+        if path in ("/health", "/metrics") or path in self.channels:
+            return path
+        return "other"
+
+    def _record_request(self, path: str, status_code: int) -> None:
+        key = (self._route_label(path), int(status_code))
+        with self._request_lock:
+            self._request_counts[key] = self._request_counts.get(key, 0) + 1
+
+    def _metrics_text(self) -> str:
+        with self._request_lock:
+            counts = dict(self._request_counts)
+        return render_prometheus(
+            status=self.runtime.status(),
+            uptime_seconds=time.monotonic() - self._started_at,
+            request_counts=counts,
+        )
 
     def _make_handler(self) -> type[BaseHTTPRequestHandler]:
         outer = self
@@ -121,6 +144,7 @@ class WebhookServer:
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(response.body)
+                outer._record_request(urlsplit(self.path).path, response.status)
 
             def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
                 self._handle("GET")
@@ -138,6 +162,27 @@ class WebhookServer:
                         )
                         return
                     self._send(WebhookResponse.json(outer._health()))
+                    return
+                if path == "/metrics":
+                    if method != "GET":
+                        self._send(
+                            WebhookResponse.json({"error": "method not allowed"}, status=405)
+                        )
+                        return
+                    try:
+                        metrics = outer._metrics_text()
+                    except Exception:
+                        logger.exception("metrics rendering failed")
+                        self._send(
+                            WebhookResponse.json({"error": "internal error"}, status=500)
+                        )
+                        return
+                    self._send(
+                        WebhookResponse.text(
+                            metrics,
+                            content_type="text/plain; version=0.0.4; charset=utf-8",
+                        )
+                    )
                     return
                 channel = outer.channels.get(path)
                 if channel is None:

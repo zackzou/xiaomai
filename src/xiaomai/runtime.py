@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from .agent import Agent, SessionStore
+from .capacity import DEFAULT_CANDIDATE_LIMIT, build_capacity_report
 from .config import Config, load_config
 from .domain import DomainGenome, read_lock, verify_instance
-from .evolution import EvolutionEngine, EvolutionReport
+from .evolution import EvolutionEngine, EvolutionReport, snapshot_ids
 from .ledger import Ledger
 from .llm import LLM, OpenAICompatLLM
 from .memory import MemoryStore
@@ -139,6 +140,16 @@ class Runtime:
     def prune_snapshots(self, keep: int | None = None) -> list[str]:
         return self.evolution.prune_snapshots(keep)
 
+    def capacity(self, limit: int = DEFAULT_CANDIDATE_LIMIT) -> dict[str, Any]:
+        """Read-only capacity report with usage counters and eviction candidates."""
+        return build_capacity_report(
+            memory=self.memory,
+            skills=self.skills,
+            memory_budget_chars=self.genome.evolution.memory_budget_chars,
+            max_skills=self.genome.evolution.max_skills,
+            limit=limit,
+        )
+
     # -- auto evolution ------------------------------------------------------
 
     def _maybe_auto_evolve(self, session_id: str) -> None:
@@ -183,6 +194,9 @@ class Runtime:
         skill_list = self.skills.list()
         memory_entries = self.memory.list()
         head = self.ledger.head()
+        capacity = self.capacity()
+        memory_cap = capacity["memory"]
+        skill_cap = capacity["skills"]
         enabled_channels = [
             name
             for name, channel_cfg in (
@@ -203,13 +217,25 @@ class Runtime:
                 "entries": len(memory_entries),
                 "chars": sum(len(entry.text) for entry in memory_entries),
                 "budget_chars": self.genome.evolution.memory_budget_chars,
+                "pinned": memory_cap["pinned"],
+                "never_hit": memory_cap["never_hit"],
+                "hits": memory_cap["total_hits"],
+                "usage_ratio": memory_cap["usage_ratio"],
             },
             "skills": {
                 "count": len(skill_list),
                 "names": [skill.name for skill in skill_list],
                 "max": self.genome.evolution.max_skills,
+                "never_used": skill_cap["never_used"],
+                "hits": skill_cap["total_hits"],
+                "usage_ratio": skill_cap["usage_ratio"],
             },
             "sessions": {"count": len(self.sessions.list_ids())},
+            "snapshots": {"count": len(snapshot_ids(self.paths.snapshots_dir))},
+            "capacity": {
+                "pressure": capacity["pressure"],
+                "pressure_reasons": list(capacity["pressure_reasons"]),
+            },
             "ledger": {
                 "entries": (head.seq + 1) if head else 0,
                 "head_hash": head.hash if head else None,

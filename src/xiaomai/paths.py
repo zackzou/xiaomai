@@ -51,6 +51,11 @@ class InstancePaths:
         return self.memory_dir / "MEMORY.md"
 
     @property
+    def memory_usage(self) -> Path:
+        """Recall hit statistics for memory entries (sidecar, not memory content)."""
+        return self.memory_dir / "usage.json"
+
+    @property
     def skills_dir(self) -> Path:
         return self.root / "skills"
 
@@ -76,6 +81,11 @@ class InstancePaths:
     def snapshots_dir(self) -> Path:
         return self.evolution_dir / "snapshots"
 
+    @property
+    def evals_dir(self) -> Path:
+        """Saved evaluation reports, used as baselines for later runs."""
+        return self.evolution_dir / "evals"
+
     def ensure_dirs(self) -> None:
         """Create the instance directory tree (idempotent)."""
         for directory in (
@@ -85,5 +95,6 @@ class InstancePaths:
             self.sessions_dir,
             self.evolution_dir,
             self.snapshots_dir,
+            self.evals_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)

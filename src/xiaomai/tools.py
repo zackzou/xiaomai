@@ -116,6 +116,11 @@ def build_default_tools(
             limit = 5
         limit = max(1, min(limit, 10))
         matches = memory.search(query.strip(), limit=limit)
+        if matches:
+            try:
+                memory.record_hits(entry.id for entry in matches)
+            except XiaomaiError as exc:
+                logger.warning("记忆命中统计写入失败：%s", exc)
         return json.dumps(
             {
                 "matches": [
@@ -139,6 +144,10 @@ def build_default_tools(
         skill = skills.get(name.strip())
         if skill is None:
             return _error(f"技能不存在：{name.strip()}")
+        try:
+            skills.record_hit(skill.name)
+        except XiaomaiError as exc:
+            logger.warning("技能使用统计写入失败：%s", exc)
         return skill.body
 
     def remember(args: dict[str, Any]) -> str:

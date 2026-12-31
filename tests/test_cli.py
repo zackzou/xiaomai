@@ -172,6 +172,75 @@ class CliTest(unittest.TestCase):
         finally:
             runtime.close()
 
+    def test_capacity_and_eval_commands(self) -> None:
+        self._init()
+        eval_path = Path(self._tmp.name) / "eval.jsonl"
+        eval_path.write_text(
+            json.dumps(
+                {
+                    "id": "charter",
+                    "question": "领域宪章与工作原则",
+                    "expected_skill": "domain-brief",
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        report_path = Path(self._tmp.name) / "report.json"
+        code, out, err = run_cli(
+            "--home", self.home, "eval", "--set", str(eval_path), "--output", str(report_path)
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("技能命中率：1.000", out)
+        self.assertIn("总体通过率：1.000", out)
+        self.assertIn("报告已保存", out)
+        self.assertTrue(report_path.is_file())
+
+        code, out, err = run_cli(
+            "--home",
+            self.home,
+            "eval",
+            "--set",
+            str(eval_path),
+            "--baseline",
+            str(report_path),
+            "--no-save",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("基线 1.000", out)
+
+        code, out, _ = run_cli("--home", self.home, "capacity")
+        self.assertEqual(code, 0)
+        self.assertIn("容量报告", out)
+        self.assertIn("压力：正常", out)
+        self.assertIn("低价值候选：无", out)
+        code, out, _ = run_cli("--home", self.home, "capacity", "--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertIn("memory", payload)
+        self.assertIn("skills", payload)
+
+    def test_backup_and_restore_commands(self) -> None:
+        self._init()
+        archive = Path(self._tmp.name) / "backup.tar.gz"
+        code, out, err = run_cli(
+            "--home", self.home, "backup", "--output", str(archive)
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("备份完成", out)
+        self.assertTrue(archive.is_file())
+        self.assertTrue(Path(str(archive) + ".sha256").is_file())
+
+        restored = str(Path(self._tmp.name) / "restored")
+        code, out, err = run_cli(
+            "--home", restored, "restore", "--from", str(archive)
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("恢复完成", out)
+        self.assertIn("ic-materials", out)
+        self.assertTrue((Path(restored) / "lock.json").is_file())
+
     def test_evolve_reports_rejections(self) -> None:
         self._init()
         proposal = json.dumps(
