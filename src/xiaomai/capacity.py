@@ -112,7 +112,8 @@ def build_capacity_report(
             f"记忆字数已用 {memory_ratio * 100:.1f}%（{memory_chars}/{memory_budget_chars} 字）"
         )
     if skill_ratio >= threshold:
-        reasons.append(f"技能数量已用 {skill_ratio * 100:.1f}%（{len(skill_list)}/{max_skills} 个）")
+        used = len(skill_list)
+        reasons.append(f"技能数量已用 {skill_ratio * 100:.1f}%（{used}/{max_skills} 个）")
     return {
         "threshold": threshold,
         "pressure": bool(reasons),
