@@ -90,6 +90,14 @@ token_env = "WECHAT_TOKEN"
 app_id_env = "WECHAT_APP_ID"
 app_secret_env = "WECHAT_APP_SECRET"
 reply_timeout_s = 4.0
+
+[channels.weixin]
+enabled = false
+token_env = "WEIXIN_TOKEN"
+base_url_env = "WEIXIN_BASE_URL"
+account_id_env = "WEIXIN_ACCOUNT_ID"
+allowed_users_env = "WEIXIN_ALLOWED_USERS"
+poll_timeout_s = 35.0
 ```
 
 - 所有密钥只以「环境变量名」形式出现在配置里；值的读取在真正用到时（LLM 调用、构造渠道）进行，缺失即报 `ConfigError`。

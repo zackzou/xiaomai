@@ -67,7 +67,16 @@ xiaomai --home ~/.xiaomai evolve --dry-run
 3. 把服务器 IP 加入 IP 白名单（调用 `access_token` 与客服消息接口需要）。
 4. 设置 `WECHAT_APP_ID` / `WECHAT_APP_SECRET` / `WECHAT_TOKEN`，`config.toml` 中 `[channels.wechat] enabled = true`，重启服务后回公众号后台点「提交」完成验证。
 
-行为：微信要求 5 秒内响应，服务最多等 `reply_timeout_s`（默认 4 秒）——按时完成走被动回复 XML；超时先回 `success`，答复生成后通过客服消息接口补发。回复正文按 UTF-8 截断到 2000 字节。个人微信的非官方协议不在支持范围内。
+行为：微信要求 5 秒内响应，服务最多等 `reply_timeout_s`（默认 4 秒）——按时完成走被动回复 XML；超时先回 `success`，答复生成后通过客服消息接口补发。回复正文按 UTF-8 截断到 2000 字节。
+
+## 5.1 个人微信 iLink Bot 接入
+
+1. 准备一个腾讯 iLink Bot 身份（`ilink_bot_id`、bot token、base_url；bot 需与对端微信先建立会话）。
+2. 设置 `WEIXIN_TOKEN` / `WEIXIN_BASE_URL` / `WEIXIN_ACCOUNT_ID` / `WEIXIN_ALLOWED_USERS`（允许的对端 user id，逗号分隔；留空则不限制）。
+3. `config.toml` 中开启 `[channels.weixin] enabled = true`，启动 `xiaomai serve`。无需公网回调：服务用 `ilink/bot/getupdates` 长轮询收消息，用 `ilink/bot/sendmessage` 回消息。
+4. 同步游标与对端 `context_token` 存在实例目录 `weixin/` 下；换目录/迁移实例时一起带走。
+
+注意：同一 bot token 只能有一个轮询进程；与其它智能体共用 token 会互相抢消息。
 
 ## 6. 启动服务与公网暴露
 

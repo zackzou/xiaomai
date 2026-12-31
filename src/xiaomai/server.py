@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,6 +26,7 @@ from . import __version__
 from .channels.base import WebhookChannel, WebhookResponse
 from .channels.feishu import FeishuChannel
 from .channels.wechat import WeChatChannel
+from .channels.weixin import WeixinChannel
 from .config import Config
 from .domain import read_lock
 from .errors import ConfigError
@@ -55,7 +57,7 @@ class _WebhookHTTPServer(ThreadingHTTPServer):
 
 
 def build_channels(config: Config, http: HttpClient | None = None) -> dict[str, WebhookChannel]:
-    """Instantiate enabled channels and map them to webhook paths."""
+    """Instantiate enabled webhook channels and map them to webhook paths."""
     client = http or HttpClient()
     channels: dict[str, WebhookChannel] = {}
     if config.channels.feishu.enabled:
@@ -63,6 +65,18 @@ def build_channels(config: Config, http: HttpClient | None = None) -> dict[str, 
     if config.channels.wechat.enabled:
         channels["/webhooks/wechat"] = WeChatChannel(config.channels.wechat, http=client)
     return channels
+
+
+def build_polling_channels(
+    config: Config,
+    *,
+    home: Path,
+    http: HttpClient | None = None,
+) -> list[WebhookChannel]:
+    """Instantiate enabled long-poll channels (currently the iLink Bot channel)."""
+    if not config.channels.weixin.enabled:
+        return []
+    return [WeixinChannel(config.channels.weixin, home=home, http=http)]
 
 
 class WebhookServer:
@@ -74,6 +88,7 @@ class WebhookServer:
         channels: Mapping[str, WebhookChannel] | None = None,
         *,
         http: HttpClient | None = None,
+        polling_channels: list[WebhookChannel] | None = None,
     ) -> None:
         self.runtime = runtime
         self.channels: dict[str, WebhookChannel] = (
@@ -81,7 +96,12 @@ class WebhookServer:
             if channels is not None
             else build_channels(runtime.config, http=http)
         )
-        for channel in self.channels.values():
+        self.polling_channels: list[WebhookChannel] = (
+            list(polling_channels)
+            if polling_channels is not None
+            else build_polling_channels(runtime.config, home=runtime.paths.root, http=http)
+        )
+        for channel in [*self.channels.values(), *self.polling_channels]:
             channel.dispatcher = self._dispatch
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -102,7 +122,9 @@ class WebhookServer:
             "version": __version__,
             "domain": self.runtime.genome.slug,
             "domain_hash": str(lock.get("domain_hash", ""))[:12],
-            "channels": sorted(channel.name for channel in self.channels.values()),
+            "channels": sorted(
+                channel.name for channel in [*self.channels.values(), *self.polling_channels]
+            ),
             "uptime_s": round(time.monotonic() - self._started_at, 1),
         }
 
@@ -236,6 +258,8 @@ class WebhookServer:
         self._thread = threading.Thread(
             target=httpd.serve_forever, name="xiaomai-server", daemon=True
         )
+        for channel in self.polling_channels:
+            channel.start()
         self._thread.start()
         return str(host), int(port)
 
@@ -267,7 +291,7 @@ class WebhookServer:
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=5)
         self._thread = None
-        for channel in self.channels.values():
+        for channel in [*self.channels.values(), *self.polling_channels]:
             try:
                 channel.close()
             except Exception:

@@ -56,6 +56,14 @@ token_env = "WECHAT_TOKEN"
 app_id_env = "WECHAT_APP_ID"
 app_secret_env = "WECHAT_APP_SECRET"
 reply_timeout_s = 4.0
+
+[channels.weixin]
+enabled = false
+token_env = "WEIXIN_TOKEN"
+base_url_env = "WEIXIN_BASE_URL"
+account_id_env = "WEIXIN_ACCOUNT_ID"
+allowed_users_env = "WEIXIN_ALLOWED_USERS"
+poll_timeout_s = 35.0
 """
 
 
@@ -248,15 +256,45 @@ class WeChatConfig:
 
 
 @dataclass(frozen=True)
+class WeixinConfig:
+    """Tencent iLink Bot (个人微信) long-poll channel configuration."""
+
+    enabled: bool = False
+    token_env: str = "WEIXIN_TOKEN"
+    base_url_env: str = "WEIXIN_BASE_URL"
+    account_id_env: str = "WEIXIN_ACCOUNT_ID"
+    allowed_users_env: str = "WEIXIN_ALLOWED_USERS"
+    poll_timeout_s: float = 35.0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WeixinConfig:
+        full = "channels.weixin"
+        return cls(
+            enabled=_get_bool(data, "enabled", False, full),
+            token_env=_get_str(data, "token_env", "WEIXIN_TOKEN", full),
+            base_url_env=_get_str(data, "base_url_env", "WEIXIN_BASE_URL", full),
+            account_id_env=_get_str(data, "account_id_env", "WEIXIN_ACCOUNT_ID", full),
+            allowed_users_env=_get_str(
+                data, "allowed_users_env", "WEIXIN_ALLOWED_USERS", full
+            ),
+            poll_timeout_s=_get_float(
+                data, "poll_timeout_s", 35.0, full, minimum=0.1, maximum=600.0
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class ChannelsConfig:
     feishu: FeishuConfig = field(default_factory=FeishuConfig)
     wechat: WeChatConfig = field(default_factory=WeChatConfig)
+    weixin: WeixinConfig = field(default_factory=WeixinConfig)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ChannelsConfig:
         return cls(
             feishu=FeishuConfig.from_dict(_table(data, "feishu", "channels.feishu")),
             wechat=WeChatConfig.from_dict(_table(data, "wechat", "channels.wechat")),
+            weixin=WeixinConfig.from_dict(_table(data, "weixin", "channels.weixin")),
         )
 
 

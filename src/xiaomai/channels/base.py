@@ -91,6 +91,10 @@ class WebhookChannel(ABC):
     def send(self, inbound: InboundMessage, text: str) -> None:
         """Send a reply message back to the channel."""
 
+    def start(self) -> None:
+        """Start optional background workers (idempotent)."""
+        return None
+
     def close(self) -> None:
         """Release any worker threads; idempotent."""
         return None

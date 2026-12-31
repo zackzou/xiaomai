@@ -367,8 +367,11 @@ def _cmd_serve(args: argparse.Namespace, home: Path) -> int:
     server = WebhookServer(runtime)
     try:
         host, port = server.start()
-        routes = "、".join(sorted(server.channels)) if server.channels else "未启用任何渠道"
-        print(f"服务已启动：http://{host}:{port} · 路由：{routes} · Ctrl-C 停止", flush=True)
+        names = sorted(
+            channel.name for channel in [*server.channels.values(), *server.polling_channels]
+        )
+        routes = "、".join(names) if names else "未启用任何渠道"
+        print(f"服务已启动：http://{host}:{port} · 渠道：{routes} · Ctrl-C 停止", flush=True)
         server.wait()
     except KeyboardInterrupt:
         return 130
