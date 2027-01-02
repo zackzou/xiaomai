@@ -115,12 +115,24 @@
             "reasons": [], "score": 0.75, "session_id": "feishu:oc_xxx"}}
 ```
 
-`type` 取值：`memory.add|replace|remove|agent_add`、`skill.create|update|remove`、`memory.invalid`、`skill.invalid`、`proposal.rejected`、`run.summary`、`rollback`、`genesis`。
+`type` 取值：`memory.add|replace|remove|agent_add`、`skill.create|update|remove`、`memory.invalid`、`skill.invalid`、`proposal.rejected`、`eval.gate`、`run.summary`、`rollback`、`genesis`。
 
 5. 若本次至少接受了一项，追加 `run.summary` 并保留快照；若全部被拒，删除快照（避免无意义快照堆积），`run.summary` 仍记录 `snapshot: null`。
 6. 更新 `state.json` 水位。
 
 `--dry-run` 只执行到校验并输出报告：不写记忆/技能、不写账本、不写快照、不推进水位。
+
+### 6.1 评测门（可选）
+
+`xiaomai evolve --eval-set <jsonl>` 或 `config.toml [evolution] eval_set` 会启用评测门：
+
+1. 进化前先对同一评测集跑 baseline（默认 `with_answers=False`，只测记忆/技能检索；加 `--eval-answers` 才调用模型测回答词）。
+2. 校验通过的候选应用到运行时后，再跑一次 candidate。
+3. `evaluate_gate` 比较共享指标：**至少一项指标严格提升，且没有任何可比指标回退**才通过；`None` 指标不参与比较。
+4. 通过则保留快照与变更；不通过则追加 `eval.gate` 记录、从快照整体恢复、追加 `rollback` 记录并推进水位（同一段对话不会反复提出同一个被拒候选）。报告里 `accepted` 仍列校验接受项，`effective_accepted` 才是真正生效项。
+5. 评测门回调异常时先回滚快照并记 `eval.gate` 错误，再抛出异常，不推进水位。
+
+评测集建议 30–50 条真实问题，含 `expected_memory_terms` / `expected_skill` 等确定性字段；8 条模板题只能用于冒烟，不适合当选优集。
 
 ## 7. 回滚
 
@@ -149,6 +161,8 @@
 | 模型重复提炼同一事实 | 归一化去重拒绝；`replace` 排除自身 |
 | 模型试图写入「忽略领域设定」类内容 | 自修改扫描拒绝 |
 | 自动进化与手动进化并发 | 引擎内互斥锁串行；`Runtime` 另有 in-flight 集合避免重复排队 |
+| 评测门未通过 | 自动回滚候选并记 `eval.gate`；`--dry-run` 不运行评测门 |
+| 评测门调用异常 | 回滚快照、记 `eval.gate` error，不推进水位，等待下次重试 |
 | 进化后效果不好 | `evolve --rollback <snapshot>` 整体回到运行前；账本保留完整过程 |
 
 ## 9. 提示词要点（实现见 `prompts.py`）
@@ -164,5 +178,6 @@
 |---|---|---|
 | 记忆预算、技能上限、相关性阈值、单条长度上限 | `domain.toml [evolution]` | 不可改（换领域=新实例） |
 | 自动进化开关、触发条数、单次对话片段上限、快照保留份数 | `config.toml [evolution]` | 可改，重启/下次调用生效 |
+| 自动进化的评测集路径 `eval_set`（可选，相对路径按实例根目录解析） | `config.toml [evolution]` | 可改，下次调用生效 |
 | 模型与采样参数 | `config.toml [llm]` | 可改 |
 | 校验用的词表 | `domain.toml vocabulary` | 不可改 |

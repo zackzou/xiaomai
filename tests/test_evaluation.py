@@ -13,6 +13,7 @@ from xiaomai.errors import EvaluationError
 from xiaomai.evaluation import (
     EvalCase,
     compare_reports,
+    evaluate_gate,
     evaluate_runtime,
     load_eval_report,
     load_eval_set,
@@ -207,6 +208,35 @@ class EvaluationTest(unittest.TestCase):
                 load_eval_report(bad)
         finally:
             runtime.close()
+
+    def test_evaluate_gate_requires_improvement_without_regression(self) -> None:
+        baseline = {
+            "metrics": {
+                "memory_recall": 0.5,
+                "memory_pass_rate": 0.5,
+                "skill_hit_rate": 0.5,
+                "skill_mrr": 0.5,
+                "answer_pass_rate": None,
+                "overall_pass_rate": 0.5,
+            }
+        }
+        better = copy.deepcopy(baseline)
+        better["metrics"]["memory_recall"] = 1.0
+        result = evaluate_gate(baseline, better)
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["improvements"], ["memory_recall"])
+
+        same = copy.deepcopy(baseline)
+        self.assertFalse(evaluate_gate(baseline, same)["passed"])
+
+        regression = copy.deepcopy(better)
+        regression["metrics"]["skill_mrr"] = 0.25
+        result = evaluate_gate(baseline, regression)
+        self.assertFalse(result["passed"])
+        self.assertIn("skill_mrr", result["regressions"])
+
+        with self.assertRaises(EvaluationError):
+            evaluate_gate(baseline, better, tolerance=-0.1)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import json
 import re
 import secrets
 import threading
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -80,9 +81,18 @@ class EvolutionReport:
     accepted: list[dict[str, Any]] = field(default_factory=list)
     rejected: list[dict[str, Any]] = field(default_factory=list)
     snapshot: str | None = None
+    gate: dict[str, Any] | None = None
+    rolled_back: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @property
+    def effective_accepted(self) -> list[dict[str, Any]]:
+        """Validator-accepted items that remain applied after the eval gate."""
+        if self.rolled_back:
+            return []
+        return list(self.accepted)
 
 
 def _str_list(value: Any) -> list[str]:
@@ -316,12 +326,30 @@ class EvolutionEngine:
 
     # -- run -----------------------------------------------------------------
 
-    def run(self, session_id: str | None = None, dry_run: bool = False) -> EvolutionReport:
-        """Process unprocessed session messages into memory/skill updates."""
-        with self._run_lock:
-            return self._run_locked(session_id=session_id, dry_run=dry_run)
+    def run(
+        self,
+        session_id: str | None = None,
+        dry_run: bool = False,
+        gate: Callable[[], dict[str, Any]] | None = None,
+    ) -> EvolutionReport:
+        """Process unprocessed messages, optionally gating accepted changes by eval.
 
-    def _run_locked(self, *, session_id: str | None, dry_run: bool) -> EvolutionReport:
+        ``gate`` runs after validator-accepted items are applied and before the
+        watermark is advanced. It must return a dict with a boolean ``passed`` field.
+        On rejection the snapshot is restored, the candidate is recorded in the
+        ledger, and the watermark still advances so the same transcript is not
+        proposed again.
+        """
+        with self._run_lock:
+            return self._run_locked(session_id=session_id, dry_run=dry_run, gate=gate)
+
+    def _run_locked(
+        self,
+        *,
+        session_id: str | None,
+        dry_run: bool,
+        gate: Callable[[], dict[str, Any]] | None = None,
+    ) -> EvolutionReport:
         max_messages = self.config.evolution.max_transcript_messages
         with self._lock:
             state = self._load_state()
@@ -408,20 +436,47 @@ class EvolutionEngine:
             if dry_run:
                 return EvolutionReport(
                     status="ok",
-                    message="dry-run：校验完成，未写入任何变更",
+                    message="dry-run：校验完成，未写入任何变更（评测门未运行）",
                     sessions=target_sessions,
                     accepted=accepted,
                     rejected=rejected,
                     snapshot=None,
                 )
+
+            gate_result: dict[str, Any] | None = None
+            rolled_back = False
+            if gate is not None and accepted and snapshot_id is not None:
+                try:
+                    gate_result = dict(gate())
+                except Exception as exc:
+                    self.rollback(snapshot_id)
+                    self._record(
+                        record_type="eval.gate",
+                        status="error",
+                        payload={"error": str(exc)},
+                    )
+                    raise
+                gate_result["passed"] = bool(gate_result.get("passed"))
+                self._record(
+                    record_type="eval.gate",
+                    status="accepted" if gate_result["passed"] else "rejected",
+                    payload=gate_result,
+                )
+                if not gate_result["passed"]:
+                    rolled_back = True
+                    self.rollback(snapshot_id)
+
             if accepted:
                 self._record(
                     record_type="run.summary",
                     status="ok",
                     payload={
                         "sessions": target_sessions,
-                        "accepted": len(accepted),
+                        "accepted": 0 if rolled_back else len(accepted),
+                        "validator_accepted": len(accepted),
                         "rejected": len(rejected),
+                        "rolled_back": rolled_back,
+                        "gate": gate_result is not None,
                         "snapshot": snapshot_id,
                     },
                 )
@@ -436,22 +491,33 @@ class EvolutionEngine:
                         "sessions": target_sessions,
                         "accepted": 0,
                         "rejected": len(rejected),
+                        "rolled_back": False,
+                        "gate": False,
                         "snapshot": None,
                     },
                 )
             for sid, count in targets:
                 state["sessions"][sid] = count
             self._save_state(state)
-            return EvolutionReport(
-                status="ok",
-                message=(
+            if rolled_back:
+                message = (
+                    f"进化完成：校验接受 {len(accepted)} 条，拒绝 {len(rejected)} 条；"
+                    "评测门未通过，已回滚（生效 0 条）"
+                )
+            else:
+                message = (
                     f"进化完成：接受 {len(accepted)} 条，拒绝 {len(rejected)} 条"
                     + (f"，快照 {snapshot_id}" if snapshot_id else "，无变更未保留快照")
-                ),
+                )
+            return EvolutionReport(
+                status="ok",
+                message=message,
                 sessions=target_sessions,
                 accepted=accepted,
                 rejected=rejected,
                 snapshot=snapshot_id,
+                gate=gate_result,
+                rolled_back=rolled_back,
             )
 
     def _reject(

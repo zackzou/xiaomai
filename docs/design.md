@@ -338,7 +338,7 @@ class Runtime:
     @classmethod open(home: Path, *, llm=None, http=None) -> Runtime   # 校验领域与账本后组装
     handle_message(channel, chat_id, user_id, text) -> str             # web 入口：异常兜底为固定致歉
     chat(text, session_id="cli:local") -> str                          # CLI 入口：异常向上抛
-    evolve(session_id=None, dry_run=False) -> EvolutionReport
+    evolve(session_id=None, dry_run=False, eval_set=None, eval_answers=False) -> EvolutionReport
     rollback(snapshot_id) -> EvolutionReport
     capacity(limit=DEFAULT_CANDIDATE_LIMIT) -> dict   # 只读容量/命中/候选报告
     status() -> dict                                  # 含记忆/技能命中、从未命中、容量压力
@@ -412,7 +412,7 @@ render_prometheus(*, status, uptime_seconds, request_counts) -> str
 | `verify` | — | 校验领域锁与账本链；输出领域名、完整指纹、账本条数；失败退出 1 |
 | `status` | — | 只读汇总：领域、记忆条数/字数/预算/置顶/从未命中/命中、技能数与名称/从未加载/加载、会话数、快照数、容量压力、账本头哈希、模型、渠道开关 |
 | `chat` | `TEXT...`、`--session ID` | 单次对话，打印回复；默认会话 `cli:local` |
-| `evolve` | `--session ID`、`--dry-run`、`--rollback SNAPSHOT_ID` | 运行一轮进化或回滚；打印逐条接受/拒绝与快照 ID |
+| `evolve` | `--session ID`、`--dry-run`、`--eval-set JSONL`、`--eval-answers`、`--rollback SNAPSHOT_ID` | 运行一轮进化或回滚；`--eval-set` 开启评测门（提升且无回退才保留，否则回滚）；打印逐条接受/拒绝与快照 ID |
 | `prune` | `--keep N` | 清理旧快照，只保留最近 N 份（默认读取 `config.toml [evolution] snapshot_keep`）；打印删除数与剩余数 |
 | `capacity` | `--json` | 只读打印容量占比、命中统计与低价值候选；`--json` 输出完整报告 |
 | `eval` | `--set FILE`（必填）、`--top-k N`、`--answers`、`--baseline FILE`、`--output FILE`、`--no-save`、`--json` | 跑 golden set；默认只评检索，`--answers` 调模型检查回答；打印六项指标与失败用例；报告默认存 `evolution/evals/` |

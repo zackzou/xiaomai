@@ -60,6 +60,16 @@ def build_parser() -> argparse.ArgumentParser:
     evolve_parser = sub.add_parser("evolve", help="运行一轮自我进化，或回滚到快照")
     evolve_parser.add_argument("--session", help="只处理指定会话")
     evolve_parser.add_argument("--dry-run", action="store_true", help="只校验并报告，不写入")
+    evolve_parser.add_argument(
+        "--eval-set",
+        metavar="JSONL",
+        help="评测门：用 golden set 比较进化前后的记忆/技能指标，不提升或回退则回滚",
+    )
+    evolve_parser.add_argument(
+        "--eval-answers",
+        action="store_true",
+        help="评测门同时调用模型检查回答词（默认只跑确定性检索指标）",
+    )
     evolve_parser.add_argument("--rollback", metavar="SNAPSHOT_ID", help="回滚到指定快照")
     evolve_parser.set_defaults(func=_cmd_evolve)
 
@@ -176,6 +186,27 @@ def _cmd_chat(args: argparse.Namespace, home: Path) -> int:
     return 0
 
 
+def _print_gate(gate: dict[str, Any] | None) -> None:
+    if not gate:
+        return
+    passed = bool(gate.get("passed"))
+    verdict = "通过" if passed else "未通过，已回滚"
+    reason = str(gate.get("reason") or "")
+    cases = gate.get("cases")
+    suffix = f" · {cases} 条" if cases is not None else ""
+    print(f"评测门：{verdict}{suffix}" + (f" · {reason}" if reason else ""))
+    comparison = gate.get("comparison")
+    if not isinstance(comparison, dict):
+        return
+    for key, item in comparison.items():
+        if not isinstance(item, dict):
+            continue
+        delta = item.get("delta")
+        if delta is None:
+            continue
+        print(f"  {key}：{item.get('baseline')} → {item.get('current')}（{float(delta):+.3f}）")
+
+
 def _print_report(report: EvolutionReport, *, dry_run: bool) -> int:
     if report.status == "error":
         print(f"进化失败：{report.message}", file=sys.stderr)
@@ -184,14 +215,18 @@ def _print_report(report: EvolutionReport, *, dry_run: bool) -> int:
         print(report.message)
         return 0
     prefix = "（dry-run，不写入）" if dry_run else ""
-    print(f"进化{prefix}：接受 {len(report.accepted)} 条，拒绝 {len(report.rejected)} 条")
+    print(f"进化{prefix}：校验接受 {len(report.accepted)} 条，拒绝 {len(report.rejected)} 条")
+    _print_gate(report.gate)
+    if report.rolled_back:
+        print("生效变更：0 条（评测门未通过，已回滚）")
     if report.snapshot:
         print(f"快照：{report.snapshot}（回滚：xiaomai evolve --rollback {report.snapshot}）")
     for item in report.accepted:
         label = str(item.get("type", ""))
         target = str(item.get("name") or item.get("id") or "")
         detail = preview_text(str(item.get("text") or item.get("description") or ""))
-        print(f"  + {label} {target} {detail}".rstrip())
+        suffix = "（已回滚）" if report.rolled_back else ""
+        print(f"  + {label} {target} {detail}{suffix}".rstrip())
     for item in report.rejected:
         reasons = "；".join(str(reason) for reason in item.get("reasons", []))
         print(f"  - {item.get('type', '')}：{reasons}")
@@ -205,7 +240,12 @@ def _cmd_evolve(args: argparse.Namespace, home: Path) -> int:
             report = runtime.rollback(args.rollback)
             print(report.message)
             return 0
-        report = runtime.evolve(session_id=args.session, dry_run=args.dry_run)
+        report = runtime.evolve(
+            session_id=args.session,
+            dry_run=args.dry_run,
+            eval_set=Path(args.eval_set).expanduser() if args.eval_set else None,
+            eval_answers=args.eval_answers,
+        )
     finally:
         runtime.close()
     return _print_report(report, dry_run=args.dry_run)

@@ -12,6 +12,7 @@ from .agent import Agent, SessionStore
 from .capacity import DEFAULT_CANDIDATE_LIMIT, build_capacity_report
 from .config import Config, load_config
 from .domain import DomainGenome, read_lock, verify_instance
+from .evaluation import EvalCase, evaluate_gate, evaluate_runtime, load_eval_set
 from .evolution import EvolutionEngine, EvolutionReport, snapshot_ids
 from .ledger import Ledger
 from .llm import LLM, OpenAICompatLLM
@@ -131,8 +132,50 @@ class Runtime:
         self._maybe_auto_evolve(session_id)
         return reply
 
-    def evolve(self, session_id: str | None = None, dry_run: bool = False) -> EvolutionReport:
-        return self.evolution.run(session_id=session_id, dry_run=dry_run)
+    def evolve(
+        self,
+        session_id: str | None = None,
+        dry_run: bool = False,
+        eval_set: Path | None = None,
+        eval_answers: bool = False,
+    ) -> EvolutionReport:
+        """Run one evolution round, optionally gating it on a golden eval set.
+
+        The baseline report is taken before the proposal is applied. The candidate
+        report runs after validator-accepted items are applied; if it does not beat
+        the baseline without regressing any metric, the evolution snapshot is
+        restored and the candidate is recorded in the ledger.
+        """
+        selected_set = eval_set
+        if selected_set is None and self.config.evolution.eval_set:
+            selected_set = Path(self.config.evolution.eval_set).expanduser()
+            if not selected_set.is_absolute():
+                selected_set = self.paths.root / selected_set
+        if selected_set is None:
+            return self.evolution.run(session_id=session_id, dry_run=dry_run)
+        cases: list[EvalCase] = load_eval_set(selected_set)
+        if dry_run:
+            return self.evolution.run(session_id=session_id, dry_run=True)
+        baseline = evaluate_runtime(
+            self,
+            cases,
+            with_answers=eval_answers,
+            set_path=selected_set,
+        )
+
+        def gate() -> dict[str, Any]:
+            candidate = evaluate_runtime(
+                self,
+                cases,
+                with_answers=eval_answers,
+                set_path=selected_set,
+            )
+            result = evaluate_gate(baseline, candidate)
+            result["cases"] = len(cases)
+            result["with_answers"] = eval_answers
+            return result
+
+        return self.evolution.run(session_id=session_id, dry_run=False, gate=gate)
 
     def rollback(self, snapshot_id: str) -> EvolutionReport:
         return self.evolution.rollback(snapshot_id)
@@ -165,7 +208,7 @@ class Runtime:
 
         def job() -> None:
             try:
-                report = self.evolution.run(session_id=session_id)
+                report = self.evolve(session_id=session_id)
                 if report.status == "error":
                     logger.warning("auto evolution failed: %s", report.message)
             except Exception:

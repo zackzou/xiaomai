@@ -38,6 +38,7 @@ auto = false
 every_turns = 6
 max_transcript_messages = 60
 snapshot_keep = 20
+# eval_set = "evals/golden.jsonl"   # 可选：自动进化评测门（相对实例根目录）
 
 [server]
 host = "127.0.0.1"
@@ -179,10 +180,14 @@ class EvolveConfig:
     every_turns: int = 6
     max_transcript_messages: int = 60
     snapshot_keep: int = 20
+    eval_set: str = ""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EvolveConfig:
         full = "evolution"
+        eval_set = data.get("eval_set", "")
+        if not isinstance(eval_set, str):
+            raise ConfigError("配置项 evolution.eval_set 必须是字符串")
         return cls(
             auto=_get_bool(data, "auto", False, full),
             every_turns=_get_int(data, "every_turns", 6, full, minimum=1),
@@ -190,6 +195,7 @@ class EvolveConfig:
                 data, "max_transcript_messages", 60, full, minimum=1
             ),
             snapshot_keep=_get_int(data, "snapshot_keep", 20, full, minimum=1),
+            eval_set=eval_set.strip(),
         )
 
 

@@ -59,6 +59,7 @@ xiaomai --home ~/.xiaomai verify
 export XIAOMAI_LLM_API_KEY=...        # 任意 OpenAI 兼容接口；改 config.toml 的 base_url/model
 xiaomai --home ~/.xiaomai chat "你好，你的领域边界是什么？"
 xiaomai --home ~/.xiaomai evolve --dry-run
+xiaomai --home ~/.xiaomai evolve --eval-set evals/golden.jsonl
 ```
 
 不装依赖也可以直接跑测试和全链路冒烟：
@@ -81,7 +82,7 @@ sessions/        会话 JSONL
 evolution/       ledger.jsonl（哈希链）· state.json · snapshots/ · evals/
 ```
 
-CLI 共 11 个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry-run`、`--session`、`--rollback`）/ `prune`（`--keep N`）/ `capacity`（`--json`）/ `eval`（`--set`、`--top-k`、`--answers`、`--baseline`、`--output`、`--no-save`、`--json`）/ `backup`（`--output`）/ `restore`（`--from`、`--to`）/ `serve`。
+CLI 共 11 个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry-run`、`--session`、`--eval-set`、`--eval-answers`、`--rollback`）/ `prune`（`--keep N`）/ `capacity`（`--json`）/ `eval`（`--set`、`--top-k`、`--answers`、`--baseline`、`--output`、`--no-save`、`--json`）/ `backup`（`--output`）/ `restore`（`--from`、`--to`）/ `serve`。
 
 ### 渠道
 
@@ -95,7 +96,8 @@ CLI 共 11 个命令：`init` / `verify` / `status` / `chat` / `evolve`（`--dry
 2. 模型读取「领域宪章 + 现有记忆 + 技能索引 + 容量与使用统计 + 新增对话」，只输出 JSON 提案（记忆 add/replace/remove、技能 create/update/remove）。
 3. 确定性校验器逐条裁决：相关性打分（领域标签 0.5 + 关键词每个 0.25，上限 1.0，默认阈值 0.5）、结构/字数/容量、凭据与自修改扫描、归一化去重；创世技能 `domain-brief` 不可删除。
 4. 应用前打快照；接受与拒绝都进账本（分数、理由、会话、时间）；成功后推进水位，失败不推进。快照默认只保留最近 20 份（`config.toml [evolution] snapshot_keep`），也可用 `xiaomai prune --keep N` 手动清理。
-5. 不满意就 `xiaomai evolve --rollback <snapshot-id>` 整体回退。
+5. 可选评测门：`xiaomai evolve --eval-set <jsonl>`（或 `config.toml [evolution] eval_set`）先在评测集上跑 baseline，应用候选后再跑一次；只有至少一项指标提升且没有任何指标回退才保留，否则从快照回滚并把候选记入账本。默认只跑确定性检索指标；加 `--eval-answers` 才会额外调用模型检查回答词。
+6. 不满意就 `xiaomai evolve --rollback <snapshot-id>` 整体回退。
 
 `recall` / `skill_view` 会更新独立的命中统计 sidecar（不写正文、不占领域字数预算）；`xiaomai capacity` 显示容量占比与从未命中/低命中候选，进化提示词会把候选交给模型提出 `replace`/`remove`，**不会自动删除**，置顶记忆也跳过淘汰。
 

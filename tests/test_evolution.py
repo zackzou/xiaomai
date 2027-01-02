@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
 from tests.helpers import FakeLLM, make_instance, open_runtime, rewrite_config
 from xiaomai.errors import LLMError, ValidationError
@@ -594,6 +595,77 @@ class EvolutionTest(unittest.TestCase):
             self.assertIn("ALD 前驱体选型要注意什么", user_prompt)
             self.assertIn("domain-brief", user_prompt)
             self.assertIn("只输出", system_prompt)
+        finally:
+            runtime.close()
+
+    def _eval_set(self) -> Path:
+        path = Path(self._tmp.name) / "gate.jsonl"
+        path.write_text(
+            json.dumps(
+                {
+                    "id": "precursor",
+                    "question": "ALD 前驱体选型要注意什么？",
+                    "expected_memory_terms": ["蒸气压", "热稳定性"],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_eval_gate_accepts_improving_candidate(self) -> None:
+        fake = FakeLLM(
+            [
+                LLMResponse(content="ALD 前驱体选型先看蒸气压与热稳定性。"),
+                proposal_text([MEMORY_ADD], []),
+            ]
+        )
+        eval_set = self._eval_set()
+        runtime = open_runtime(self.home, llm=fake)
+        try:
+            run_chat(fake, runtime)
+            report = runtime.evolve(eval_set=eval_set)
+
+            self.assertEqual(report.status, "ok")
+            self.assertTrue(report.gate and report.gate["passed"])
+            self.assertFalse(report.rolled_back)
+            self.assertEqual(len(report.effective_accepted), 1)
+            self.assertEqual(len(runtime.memory.list()), 1)
+            records = self._ledger_records(runtime)
+            self.assertIn(("eval.gate", "accepted"), [(r["type"], r["status"]) for r in records])
+        finally:
+            runtime.close()
+
+    def test_eval_gate_rolls_back_non_improving_candidate(self) -> None:
+        unrelated = {
+            "op": "add",
+            "kind": "fact",
+            "text": "ALD 设备腔体需要定期清洁维护",
+            "tags": ["ALD", "设备"],
+            "confidence": 0.8,
+            "reason": "设备维护经验",
+        }
+        fake = FakeLLM(
+            [
+                LLMResponse(content="回答"),
+                proposal_text([unrelated], []),
+            ]
+        )
+        eval_set = self._eval_set()
+        runtime = open_runtime(self.home, llm=fake)
+        try:
+            run_chat(fake, runtime)
+            report = runtime.evolve(eval_set=eval_set)
+
+            self.assertEqual(report.status, "ok")
+            self.assertTrue(report.gate is not None and not report.gate["passed"])
+            self.assertTrue(report.rolled_back)
+            self.assertEqual(report.effective_accepted, [])
+            self.assertEqual(runtime.memory.list(), [])
+            records = self._ledger_records(runtime)
+            self.assertIn(("eval.gate", "rejected"), [(r["type"], r["status"]) for r in records])
+            self.assertEqual(records[-2]["type"], "rollback")
         finally:
             runtime.close()
 

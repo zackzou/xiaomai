@@ -348,3 +348,44 @@ def compare_reports(
         )
         comparison[key] = {"current": cur_value, "baseline": base_value, "delta": delta}
     return comparison
+
+
+def evaluate_gate(
+    baseline: dict[str, Any], candidate: dict[str, Any], *, tolerance: float = 0.0
+) -> dict[str, Any]:
+    """Decide whether a candidate eval report beats a baseline.
+
+    The gate is deliberately conservative: at least one metric must improve and no
+    comparable metric may regress. Missing metrics (``None``) are ignored so a
+    deterministic retrieval run can still gate memory/skill changes when answer
+    metrics are unavailable.
+    """
+    if tolerance < 0:
+        raise EvaluationError("评测门容忍度不能为负数")
+    comparison = compare_reports(candidate, baseline)
+    improvements: list[str] = []
+    regressions: list[str] = []
+    epsilon = 1e-9
+    for key in METRIC_KEYS:
+        delta = comparison[key].get("delta")
+        if delta is None:
+            continue
+        if delta > tolerance + epsilon:
+            improvements.append(key)
+        elif delta < -tolerance - epsilon:
+            regressions.append(key)
+    passed = bool(improvements) and not regressions
+    if not improvements:
+        reason = "没有指标提升"
+    elif regressions:
+        reason = "指标回退：" + "、".join(regressions)
+    else:
+        reason = "指标提升：" + "、".join(improvements)
+    return {
+        "passed": passed,
+        "improvements": improvements,
+        "regressions": regressions,
+        "tolerance": tolerance,
+        "comparison": comparison,
+        "reason": reason,
+    }
